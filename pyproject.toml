@@ -1,0 +1,4 @@
+# Tool configuration only; this project is not an installable package.
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

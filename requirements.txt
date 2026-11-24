@@ -1,0 +1,7 @@
+# Minimum versions with Python 3.14 support. Pin exact versions (lock file) before deploying in Phase 5.
+streamlit>=1.50
+pandas>=2.3.3
+plotly>=6.3
+requests>=2.32
+yfinance>=0.2.66
+pytest>=8.4
