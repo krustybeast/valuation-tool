@@ -1,0 +1,576 @@
+# DCF Methodology
+
+Reference model: "(Main) DCF Modeling — Apple example" (Google Sheets, view-only)
+This document describes the logic of the reference model so the valuation engine can reproduce it. It records methodology, not the original file.
+
+**Status legend:** ✅ confirmed from formulas · 🟡 inferred from numbers (formula not yet seen, but numbers reconcile) · ⬜ not yet reviewed
+
+---
+
+## General conventions
+- **Units:** $M unless stated otherwise
+- **Fiscal year:** Apple's FY ends in late September, so "FY25" ≠ calendar 2025
+- **Historical period:** FY21–FY25 (5 years)
+- **Projection period:** 2026–2035 (**10 years**)
+- **Colour convention:** blue = hardcoded input, black = formula. The app should mirror this (editable inputs styled differently from calculated outputs).
+- **Scenarios:** every key assumption has Upside / Base / Downside rows plus a "Selected scenario" input (1 = Upside, 2 = Base, 3 = Downside). Scenarios are selected **per line item**, not globally.
+
+---
+
+## 1. Revenue (H) — Historical revenue 🟡
+
+**Purpose:** Historical base for projections and trend reference for setting growth assumptions.
+
+**Inputs (hardcoded, from 10-K):** revenue by segment, FY21–FY25 ($M)
+| Segment | FY21 | FY22 | FY23 | FY24 | FY25 |
+|---|---|---|---|---|---|
+| iPhone | 191,973 | 205,489 | 200,583 | 201,183 | 209,586 |
+| Mac | 35,190 | 40,177 | 29,357 | 29,984 | 33,708 |
+| iPad | 31,862 | 29,292 | 28,300 | 26,694 | 28,023 |
+| Wearables, Home & Access. | 38,367 | 41,241 | 39,845 | 37,005 | 35,686 |
+| Services | 68,425 | 78,129 | 85,200 | 96,169 | 109,158 |
+
+**Calculations:**
+- `Growth_t = Revenue_t / Revenue_(t−1) − 1` (blank for the first year)
+- `Total Net Sales = Σ segment revenue`
+- `Total growth_t = Total_t / Total_(t−1) − 1`
+
+**Check values:** Total Net Sales = 365,817 / 394,328 / 383,285 / 391,035 / 416,161. Total growth = — / 7.8% / (2.8%) / 2.0% / 6.4%
+
+**Mapping to the app:**
+- The user defines a list of segments (name + historical revenue)
+- Default: a single segment = total revenue, auto-filled from EDGAR
+- Segment-level history entered manually at first
+
+---
+
+## 2. Revenue (P) — Projected revenue ✅
+
+**Purpose:** Project each segment's revenue for 2026–2035 using the growth rate from that segment's selected scenario.
+
+**Calculations:**
+- Selected growth (✅ from formula, e.g. iPhone 2026):
+  `=IF(Assumptions!$I10=1, Assumptions!I7, IF(Assumptions!$I10=2, Assumptions!I8, Assumptions!I9))`
+  - i.e. 1 → Upside, 2 → Base, **anything else → Downside**
+  - The scenario selector is a single cell per segment (absolute column `$I`), applied to every projection year
+  - Growth rates are pulled from the **Assumptions** tab
+- Revenue (✅ from formula): `Revenue_t = (1 + Growth_t) × Revenue_(t−1)`
+- `Revenue_2025` (column H) is a **hardcoded blue input** on this tab (e.g. 209,586), not a link to Revenue (H). It matches Revenue (H) FY25, but it is duplicated.
+- `Total Net Sales_t = Σ segment revenue_t`
+- `Total growth_t = Total_t / Total_(t−1) − 1`
+
+**Reconciliation (2026, all match the sheet):**
+| Segment | FY25 | Scenario | g | 2026 |
+|---|---|---|---|---|
+| iPhone | 209,586 | 1 Upside | 7.0% | 224,257 |
+| Mac | 33,708 | 2 Base | 4.5% | 35,225 |
+| iPad | 28,023 | 1 Upside | 6.5% | 29,844 |
+| Wearables | 35,686 | 2 Base | 9.0% | 38,898 |
+| Services | 109,158 | 1 Upside | 10.5% | 120,620 |
+| **Total** | 416,161 | | 7.9% | **448,844** |
+
+**Check values: Total Net Sales 2026–2035**
+448,844 / 482,786 / 517,949 / 554,303 / 591,832 / 629,568 / 667,208 / 704,429 / 740,896 / 778,093
+
+**Check values: segment revenue 2035:** iPhone 334,663 · Mac 45,290 · iPad 42,657 · Wearables 78,818 · Services 276,665
+
+**Layout note: duplicated inputs.** The scenario blocks on Revenue (P) (rows 21–49) are **hardcoded copies** (e.g. I22 = `7%` typed in) and are **not used** by any formula. The live inputs are on the Assumptions tab. Editing the blocks on Revenue (P) changes nothing, which is a model-integrity risk worth mentioning in interviews.
+
+**Engine rules derived from this:**
+- One source of truth for scenario inputs (the Assumptions equivalent)
+- Projection base year links to historical data (no re-typed FY25 values)
+- Scenario selector validated to {1, 2, 3}. Don't silently default to Downside like the nested IF does.
+
+---
+
+## 3. Assumptions — Revenue growth scenarios ✅
+
+This is the **live source** for revenue growth inputs (referenced by Revenue (P) formulas). Growth rates by year (2026 → 2035), in %:
+
+| Segment | Case | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| iPhone | Upside | 7.0 | 6.5 | 6.0 | 5.5 | 5.0 | 4.5 | 4.0 | 3.5 | 3.0 | 3.0 |
+| | Base | 5.0 | 4.5 | 4.0 | 3.5 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 |
+| | Downside | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 |
+| | **Selected** | **1** | | | | | | | | | |
+| Mac | Upside | 7.0 | 6.5 | 6.0 | 5.5 | 5.0 | 4.5 | 4.0 | 3.5 | 3.0 | 2.5 |
+| | Base | 4.5 | 4.0 | 3.5 | 3.0 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 |
+| | Downside | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 |
+| | **Selected** | **2** | | | | | | | | | |
+| iPad | Upside | 6.5 | 6.0 | 5.5 | 5.0 | 4.5 | 4.0 | 3.5 | 3.0 | 2.5 | 2.5 |
+| | Base | 4.0 | 3.5 | 3.0 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 |
+| | Downside | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 | 2.5 |
+| | **Selected** | **1** | | | | | | | | | |
+| Wearables | Upside | 10.5 | 10.5 | 10.5 | 10.5 | 10.5 | 10.0 | 9.5 | 9.0 | 8.5 | 8.0 |
+| | Base | 9.0 | 9.0 | 9.0 | 9.0 | 9.0 | 8.5 | 8.0 | 7.5 | 7.0 | 6.5 |
+| | Downside | 9.0 | 9.0 | 8.5 | 8.0 | 7.5 | 7.0 | 6.5 | 6.0 | 5.5 | 5.0 |
+| | **Selected** | **2** | | | | | | | | | |
+| Services | Upside | 10.5 | 10.5 | 10.5 | 10.5 | 10.5 | 10.0 | 9.5 | 9.0 | 8.5 | 8.0 |
+| | Base | 9.5 | 9.5 | 9.5 | 9.5 | 9.5 | 9.0 | 8.5 | 8.0 | 7.5 | 7.0 |
+| | Downside | 9.0 | 9.0 | 9.0 | 9.0 | 9.0 | 8.5 | 8.0 | 7.5 | 7.0 | 6.5 |
+| | **Selected** | **1** | | | | | | | | | |
+
+**Observations (worth being able to discuss in interviews):**
+- Wearables declined in FY24 (−7.1%) and FY25 (−3.6%), yet even its *downside* case assumes 9% growth in 2026. Downside = Base in 2026–27. This is aggressive.
+- The default selection mixes Upside (iPhone, iPad, Services) and Base (Mac, Wearables), so the "default" valuation is not a pure base case.
+- All rates step down over time toward ~2.5–3% for hardware, which is sensible since growth should converge toward the terminal growth rate.
+
+---
+
+## 3. Assumptions — Cost assumptions ✅ (inputs, no formulas)
+
+All values are blue hardcoded inputs and **% of total revenue** unless noted.
+
+**Precision (✅ checked by clicking cells):**
+- Gross margin: typed exactly as shown (I39 = `47.7%`, J39 = `47.9%`), so the steps are irregular by design
+- Operating margin: **pasted values with hidden decimals** (J45 = `33.1657500501694%`, displays 33.2%)
+- SG&A % of OpEx: **pasted value with hidden decimals** (I50 = `43.4970711545895%`), not a `1 − R&D` formula, although R&D + SG&A still sum to 100%
+- ⇒ The table below is rounded to 1 dp. Using these rounded inputs, the engine will land **close to, but not exactly on,** the template's outputs. See "Testing tolerance" below.
+
+Rates by year (2026 → 2035), in %:
+
+| Line | Case | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Gross margin | Upside | 47.7 | 48.2 | 48.7 | 49.2 | 49.7 | 50.2 | 50.7 | 51.2 | 51.7 | 52.2 |
+| | Base | 47.7 | 47.9 | 48.2 | 48.5 | 48.8 | 49.1 | 49.4 | 49.7 | 50.0 | 50.3 |
+| | Downside | 47.7 | 47.4 | 47.1 | 46.8 | 46.5 | 46.2 | 45.9 | 45.6 | 45.3 | 45.0 |
+| | **Selected** | **2** | | | | | | | | | |
+| Operating margin | Upside | 32.9 | 33.3 | 33.7 | 34.1 | 34.5 | 34.9 | 35.3 | 35.7 | 36.1 | 36.5 |
+| | Base | 32.9 | 33.2 | 33.5 | 33.7 | 33.9 | 34.1 | 34.2 | 34.2 | 34.2 | 34.2 |
+| | Downside | 32.9 | 32.7 | 32.5 | 32.3 | 32.1 | 31.9 | 31.7 | 31.5 | 31.3 | 31.1 |
+| | **Selected** | **2** | | | | | | | | | |
+| R&D | % of OpEx | 56.5 | 57.4 | 58.3 | 59.2 | 60.1 | 61.0 | 61.9 | 62.8 | 63.7 | 64.5 |
+| SG&A | % of OpEx | 43.5 | 42.6 | 41.7 | 40.8 | 39.9 | 39.0 | 38.1 | 37.2 | 36.3 | 35.5 |
+
+**Patterns:** GM Upside +0.5pp/yr, Downside −0.3pp/yr. OM Upside +0.4pp/yr, Downside −0.2pp/yr, Base flattens at 34.2% from 2032. All three cases share the same 2026 starting point. R&D + SG&A = 100% of OpEx.
+
+**Testing tolerance:** because some template inputs have hidden decimals, test fixtures compare against the template's outputs **within a tolerance** (e.g. revenue exact; margins/costs within 0.1%; implied share price within ~1%), not to the cent. To get exact matching later, capture the full-precision values for the *selected* rows only (Base OM I45–R45, R&D I49–R49).
+
+**Likely mechanics (to confirm in 4. Costs):**
+- Gross margin and operating margin are each picked by scenario (same nested-IF pattern as revenue)
+- `OpEx = Gross profit − Operating income` → OpEx % of revenue = GM − OM
+- R&D and SG&A split OpEx using the % rows
+
+---
+
+## 3. Assumptions — Other assumptions 🟡
+
+| Line | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | Base? |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| Tax rate | 16.0 | 16.0 | 16.0 | 16.0 | 16.0 | 16.5 | 17.0 | 17.5 | 18.0 | 18.5 | of EBIT (TBC) |
+| D&A | 2.8 | 2.8 | 2.8 | 2.8 | 2.8 | 2.8 | 2.8 | 2.8 | 2.8 | 2.8 | % of revenue? |
+| SBC | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | % of revenue? |
+| % change in working capital | 8.0 | 8.0 | 8.0 | 8.0 | 8.0 | 8.0 | 8.0 | 8.0 | 8.0 | 8.0 | **unclear** |
+| Capex | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | 3.0 | % of revenue? |
+| Period (PV calc) | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | discount exponent |
+
+**Notes:**
+- No scenarios on these lines, just a single case
+- Period = 1, 2, 3… (not 0.5, 1.5…) suggests **end-of-year discounting** (to confirm on the DCF tab)
+- Tax rate steps up from 2031, plausibly reflecting global minimum tax (15%) pressure and a normalising effective rate
+
+---
+
+## 4. Costs ✅ (key formulas confirmed)
+
+**Purpose:** Build gross profit and operating income from margins, then split operating expenses into R&D and SG&A.
+
+**Historical (2021–2025):** COGS, R&D and SG&A are hardcoded (blue). Gross profit, operating income and margins are calculated.
+| | 2021 | 2022 | 2023 | 2024 | 2025 |
+|---|---|---|---|---|---|
+| COGS | 212,981 | 223,546 | 214,137 | 210,352 | 220,960 |
+| Gross profit | 152,836 | 170,782 | 169,148 | 180,683 | 195,201 |
+| Gross margin | 41.8% | 43.3% | 44.1% | 46.2% | 46.9% |
+| R&D | 21,914 | 26,251 | 29,915 | 31,370 | 34,550 |
+| SG&A | 21,973 | 25,094 | 24,932 | 26,097 | 27,601 |
+| Operating income | 108,949 | 119,437 | 114,301 | 123,216 | 133,050 |
+| Operating margin | 29.8% | 30.3% | 29.8% | 31.5% | 32.0% |
+
+**Projected (2026–2035):**
+- `Gross margin_t` = selected scenario from Assumptions ✅ (`=IF(Assumptions!$I41=1, I38, IF($I41=2, I39, I40))`)
+- `Gross profit_t = Gross margin_t × Revenue_t` ✅ (`=I22*I17`)
+- `COGS_t = Revenue_t − Gross profit_t` 🟡 *(reconciles exactly)*
+- `Operating margin_t` = selected scenario from Assumptions ✅ (`=IF(Assumptions!$I47=1, I44, IF($I47=2, I45, I46))`)
+- `Operating income_t = Revenue_t × Operating margin_t` ✅ (`=I17*I27`)
+- `R&D_t = (Gross profit_t − Operating income_t) × R&D %_t` ✅ (`=(I21-I26)*Assumptions!I49`)
+- `SG&A_t = (Gross profit_t − Operating income_t) × SG&A %_t` 🟡 *(mirror of R&D, reconciles)*
+
+**Key insight: OpEx is a plug.** Operating income is driven directly by the operating margin assumption. OpEx = GP − OI is whatever is left over, and the R&D/SG&A split is purely presentational: it doesn't affect operating income or the valuation. (In interviews: "the model drives EBIT margin directly; the expense lines are backed out.")
+
+**Reconciliation (2026):** Revenue 448,844 × 47.7% = GP 214,098 → COGS 234,745. OI 147,785 (implied OM 32.93%, the hidden decimals). OpEx 66,313 × 56.50% = R&D 37,469; × 43.50% = SG&A 28,845. ✓
+
+**Check values (2026 → 2035):**
+- Gross profit: 214,098 / 231,254 / 249,651 / 268,837 / 288,814 / 309,118 / 329,601 / 350,101 / 370,448 / 391,381
+- COGS: 234,745 / 251,531 / 268,297 / 285,466 / 303,018 / 320,450 / 337,607 / 354,328 / 370,448 / 386,712
+- Operating income: 147,785 / 160,120 / 173,312 / 186,883 / 200,801 / 214,562 / 227,978 / 240,845 / 253,313 / 266,031
+- R&D: 37,469 / 40,847 / 44,531 / 48,549 / 52,929 / 57,708 / 62,921 / 68,606 / 74,572 / 80,881
+- SG&A: 28,845 / 30,288 / 31,808 / 33,405 / 35,083 / 36,847 / 38,701 / 40,650 / 42,563 / 44,469
+
+**Mapping to the app:** the user sets gross margin and operating margin (with scenarios). R&D/SG&A split is optional display only.
+
+---
+
+## 5. NOPAT ✅
+
+**Purpose:** Convert operating income (EBIT) into after-tax operating profit, the starting point for unlevered free cash flow.
+
+**Layout:** rows 20–27 repeat the Costs tab (COGS → operating margin). They are **recalculated on this tab**, not linked: operating income here is `=I17*I27` (local revenue × local margin), the same formula as on Costs. The numbers match, but the logic lives in two places, so a change to the Costs tab wouldn't automatically flow here. The engine should calculate operating income **once** and reuse it.
+
+**Historical (2021–2025):** taxes are hardcoded (blue) from reported tax provision. Tax rate and NOPAT are calculated.
+| | 2021 | 2022 | 2023 | 2024 | 2025 |
+|---|---|---|---|---|---|
+| Taxes | 14,527 | 19,300 | 16,741 | 29,749 | 20,719 |
+| Tax rate (= Taxes / OI) | 13.3% | 16.2% | 14.6% | 24.1% | 15.6% |
+| NOPAT (`=D26-D29`) ✅ | 94,422 | 100,137 | 97,560 | 93,467 | 112,331 |
+
+*FY24's 24.1% is a one-off: Apple took a ~$10bn charge for the EU state-aid ruling on Irish taxes. It's a good example of why projected tax rates shouldn't simply copy the historical average.*
+
+**Projected (2026–2035):**
+- `Tax rate_t = Assumptions!Tax rate_t` ✅ (`='3. Assumptions'!I54`, direct link, no scenarios)
+- `Taxes_t = Operating income_t × Tax rate_t` ✅ (`=I26*I30`)
+- `NOPAT_t = Operating income_t − Taxes_t` ✅ (`=I26-I29`), equivalently `EBIT × (1 − t)`
+
+The label "Taxes, Excluding Effect of Interest" means these are **unlevered taxes**: tax on EBIT as if the company had no debt. That's correct for an unlevered (FCFF) DCF, since the tax benefit of debt is captured in WACC instead.
+
+**Reconciliation (2026):** OI 147,785 × 16.0% = Taxes 23,646 → NOPAT 124,139 ✓
+
+**Check values (2026 → 2035):**
+- Taxes: 23,646 / 25,619 / 27,730 / 29,901 / 32,128 / 35,403 / 38,756 / 42,148 / 45,596 / 49,216
+- NOPAT: 124,139 / 134,500 / 145,582 / 156,982 / 168,673 / 179,160 / 189,222 / 198,697 / 207,717 / 216,815
+
+---
+
+## 6. D&A and SBC ✅
+
+**Purpose:** Project the two non-cash charges that sit inside operating income, so they can be added back on the way to free cash flow.
+
+**Historical (2021–2025):** D&A and SBC hardcoded (blue). The % rows are calculated.
+| | 2021 | 2022 | 2023 | 2024 | 2025 |
+|---|---|---|---|---|---|
+| D&A | 11,284 | 11,104 | 11,519 | 11,445 | 11,698 |
+| D&A % of net sales | 3.1% | 2.8% | 3.0% | 2.9% | 2.8% |
+| SBC | 7,906 | 9,038 | 10,833 | 11,688 | 12,863 |
+| SBC % of net sales | 2.2% | 2.3% | 2.8% | 3.0% | 3.1% |
+
+**Projected (2026–2035):**
+- `D&A %_t` and `SBC %_t` come from Assumptions (2.8% and 3.0% flat) 🟡 *(presumably direct links like the tax rate; not clicked)*
+- `D&A_t = D&A %_t × Revenue_t` ✅ (`=I35*I17`)
+- `SBC_t = SBC %_t × Revenue_t` ✅ (`=I38*I17`)
+- ⇒ **Both are % of total net sales** (answers the open question)
+
+**Sign convention:** both rows are labelled **"(+)"**, so they are **added back** to NOPAT in the FCF build (to confirm on the FCF tab).
+
+**Interview point: adding back SBC is debated.** SBC is non-cash, but it's a real cost to shareholders: it dilutes them. Adding it back (~$13–23bn/yr here, ~3% of revenue) raises the valuation. Critics (e.g. Damodaran) argue you should either treat SBC as a cash expense, or add it back but use a share count that includes future dilution. Be ready to say which approach the model takes and what the alternative would do to the price.
+
+**Also note:** SBC % has risen every year historically (2.2% → 3.1%) but is held flat at 3.0%, while D&A (2.8%) sits slightly below Capex (3.0%), so net reinvestment is small.
+
+**Reconciliation (2026):** 448,844 × 2.8% = D&A 12,568; × 3.0% = SBC 13,465 ✓
+
+**Check values (2026 → 2035):**
+- D&A: 12,568 / 13,518 / 14,503 / 15,520 / 16,571 / 17,628 / 18,682 / 19,724 / 20,745 / 21,787
+- SBC: 13,465 / 14,484 / 15,538 / 16,629 / 17,755 / 18,887 / 20,016 / 21,133 / 22,227 / 23,343
+
+---
+
+## 7. Working Capital ✅ (sign convention TBC)
+
+**Purpose:** Estimate how much cash is tied up in (or released from) working capital as revenue changes.
+
+**Historical (2021–2025):** component changes hardcoded (blue) from the **cash flow statement**, using cash flow statement signs: **negative = cash outflow** (WC investment), positive = cash inflow.
+| Component | 2021 | 2022 | 2023 | 2024 | 2025 |
+|---|---|---|---|---|---|
+| Accounts receivable | (10,125) | (1,823) | (1,688) | (3,788) | (6,682) |
+| Vendor non-trade receivables | (3,903) | (7,520) | 1,271 | (1,356) | (347) |
+| Inventories | (2,642) | 1,484 | (1,618) | (1,046) | 1,400 |
+| Other assets | (8,042) | (6,499) | (5,684) | (11,731) | (9,197) |
+| Accounts payable | 12,326 | 9,448 | (1,889) | 6,020 | 902 |
+| Other liabilities | 7,475 | 6,110 | 3,031 | 15,552 | (11,076) |
+| **Change in WC** (sum) 🟡 | **(4,911)** | **1,200** | **(6,577)** | **3,651** | **(25,000)** |
+| Change as % of change in net sales 🟡 | — | 4.2% | 59.6% | 47.1% | (99.5%) |
+
+`% = Change in WC_t / (Revenue_t − Revenue_(t−1))` (reconciles for every year)
+
+**Projected (2026–2035):**
+- `WC %_t = Assumptions!I57` ✅ (8.0% flat, direct link)
+- `Change in WC_t = WC %_t × (Revenue_t − Revenue_(t−1))` 🟡 *(reconciles: 2026 = 8% × (448,844 − 416,161) = 2,615)*
+- Only the total is projected. The components are blank in projection years.
+
+**Answers the open question:** the 8% is applied to the **change in revenue**, not the revenue level or the NWC balance.
+
+**⚠️ Sign convention, the key thing to confirm on the FCF tab:**
+- Projected values are **positive** (2,615 in 2026).
+- In the historical rows' cash flow statement convention, positive = cash **inflow**. So "+8% of revenue growth" would mean growth **releases** cash.
+- This is plausible for Apple, which runs negative working capital (it collects from customers before paying suppliers). But it's the opposite of the textbook assumption that growth *consumes* working capital.
+- How the FCF tab uses this row decides it: **added** (cash flow statement style) → growth increases FCF; **subtracted** (textbook `− ΔNWC`) → growth reduces FCF. The engine must get this right; it's a classic place for sign bugs.
+
+**Interview point:** historical ratios swing wildly (4% → 60% → 47% → −100%), so the 8% is a judgment call, not a historical average. Be ready to defend it, or say you'd model NWC as days (DSO/DIO/DPO) instead.
+
+**Check values (2026 → 2035):** 2,615 / 2,715 / 2,813 / 2,908 / 3,002 / 3,019 / 3,011 / 2,978 / 2,917 / 2,976
+
+---
+
+## 8. CapEx ✅
+
+**Purpose:** Project capital expenditure, which is subtracted in the FCF build.
+
+**Historical (2021–2025):** capex hardcoded (blue). % calculated as `Capex / Revenue` ✅ (`=D50/D17`).
+| | 2021 | 2022 | 2023 | 2024 | 2025 |
+|---|---|---|---|---|---|
+| Capex | 11,085 | 10,708 | 10,959 | 9,447 | 12,715 |
+| Capex % of net sales | 3.0% | 2.7% | 2.9% | 2.4% | 3.1% |
+
+**Projected (2026–2035):**
+- `Capex %_t` = Assumptions (3.0% flat) 🟡 *(presumably a direct link)*
+- `Capex_t = Capex %_t × Revenue_t` ✅ (`=I51*I17`)
+- Labelled **"(−)"**, so subtracted in FCF (shown as a positive number)
+
+**Note:** projected capex (3.0%) is **identical to SBC (3.0%)** every year (13,465 in 2026, etc.). If SBC is added back and capex subtracted, the two cancel exactly. FCF then ≈ NOPAT + D&A ± ΔWC. Worth knowing when you sanity-check the FCF numbers.
+
+**Check values (2026 → 2035):** 13,465 / 14,484 / 15,538 / 16,629 / 17,755 / 18,887 / 20,016 / 21,133 / 22,227 / 23,343
+
+---
+
+## 9. UFCF ✅
+
+**Formula (✅ same for historical and projected):**
+```
+UFCF = NOPAT + D&A + SBC + Change in WC − Capex
+       (=I32 + I34 + I37 + I47 − I50)
+```
+
+**Resolves two open questions:**
+- **SBC is added back** (treated as non-cash)
+- **Change in WC is added**, using cash flow statement signs (positive = cash inflow). So the projected +8% of revenue growth means growth **releases** cash and **increases** FCF.
+
+**⚠️ Engine sign rule:** store the WC line as *cash impact* (positive = inflow) and **add** it. Name it something unambiguous like `cash_from_working_capital`, not `delta_nwc`, because the textbook formula subtracts ΔNWC (positive = investment), which is the opposite sign. Mixing the two conventions is the most likely bug in the whole engine.
+
+**Reconciliation:**
+- 2025 (historical): 112,331 + 11,698 + 12,863 + (25,000) − 12,715 = **99,177** ✓
+- 2026: 124,139 + 12,568 + 13,465 + 2,615 − 13,465 = **139,322** (sheet: 139,321, rounding) ✓
+
+**Values:**
+| | 2021 | 2022 | 2023 | 2024 | 2025 |
+|---|---|---|---|---|---|
+| UFCF | 97,616 | 110,771 | 102,376 | 110,804 | 99,177 |
+| Growth | — | 13.5% | (7.6%) | 8.2% | (10.5%) |
+
+Projected UFCF (2026 → 2035): 139,321 / 150,734 / 162,898 / 175,410 / 188,247 / 199,806 / 210,915 / 221,399 / 231,379 / 241,577
+Growth: 40.5% / 8.2% / 8.1% / 7.7% / 7.3% / 6.1% / 5.6% / 5.0% / 4.5% / 4.4%
+
+**⚠️ Interview flag: the 40.5% jump in 2026.** UFCF goes from 99bn to 139bn in one year. About 28bn of the 40bn jump is working capital swinging from a **25bn outflow** in FY25 to a **2.6bn inflow** in 2026. Historically WC has been a net *use* of cash (−31.6bn cumulative over FY21–25), yet the projection assumes it's a source every year. This assumption flatters the valuation and is the first thing a sharp interviewer would challenge. A more conservative choice would be 0% (WC-neutral) or a small negative %.
+
+**Sanity check:** since Capex = SBC each year, projected UFCF ≈ NOPAT + D&A + ΔWC (e.g. 2026: 124,139 + 12,568 + 2,615 = 139,322).
+
+---
+
+## 10. WACC ✅ (error confirmed)
+
+**Confirmed formula (C16):** `=(C3+C4)*C5*C6 + C9*(1-C10)*C11`
+i.e. `WACC = (Rf + ERP) × β × %E + Kd × (1 − t) × %D`. The cost of equity term is **wrong** (see below).
+
+**Exact values checked:** Rf (C3) = **4.25%** (displays 4.3%). All other inputs (β 1.1, ERP 4.2%, %E 97.7%, Kd 4.8%, t 16%, %D 2.3%) are typed in at the displayed precision. Template WACC = **9.1739%** (reconciles with the PV tab's implied 9.1735%). Corrected WACC = **8.7587%**.
+
+**Inputs (single values, no time series):**
+| Input | Value | Source (per sheet) |
+|---|---|---|
+| Risk-free rate | 4.25% (shown 4.3%) | 10-year US Treasury yield |
+| Equity risk premium | 4.2% | Damodaran |
+| Levered beta | 1.1 | Yahoo Finance |
+| % Equity | 97.7% | $3.88T market cap |
+| Pre-tax cost of debt | 4.8% | Apple's outstanding bond coupon rate |
+| Tax rate | 16.0% | Historical effective tax rate |
+| % Debt | 2.3% | $90.5B total debt → 90.5 / (3,880 + 90.5) = 2.28% ✓ |
+| Preferred equity | — | None outstanding |
+| **WACC** | **9.2%** | |
+
+**⚠️ Confirmed CAPM error in the template.** The formula multiplies the risk-free rate by beta as well:
+- Template: `Cost of Equity = (Rf + ERP) × β`
+- Correct CAPM: `Cost of Equity = Rf + β × ERP`
+
+Using Rf = 4.25%:
+| | Template | Correct CAPM |
+|---|---|---|
+| Cost of equity | (4.25% + 4.2%) × 1.1 = **9.30%** | 4.25% + 1.1 × 4.2% = **8.87%** |
+| After-tax cost of debt | 4.8% × (1 − 16%) = 4.03% | 4.03% |
+| WACC | 9.30% × 97.7% + 4.03% × 2.3% = **9.17%** (shown 9.2%) ✓ | 8.87% × 97.7% + 4.03% × 2.3% = **8.76%** |
+
+The template's WACC is **~0.4pp too high**, which **understates** the valuation. The exact impact on share price will be calculated once the PV/TV tabs are documented. 
+
+**Other interview points:**
+- Cost of debt uses the **coupon rate** on existing bonds. Strictly, it should be the current **yield to maturity** (what Apple would pay to borrow today). The effect is tiny here at 2.3% debt weight.
+- Weights use **market** equity value and **book** debt, which is standard.
+- Beta from Yahoo is a single raw regression beta. Some banks use an adjusted or industry beta instead.
+
+**Engine decision (pending):** use correct CAPM (recommended), with the template's version documented as a known deviation. Test fixtures up to UFCF match the template. WACC and valuation tests use hand-calculated correct values.
+
+---
+
+## 11. PV of UFCF ✅
+
+**Formulas:**
+- `Period_t = Assumptions!I59` ✅ (1, 2, … 10)
+- `PV_t = UFCF_t / (1 + WACC)^Period_t` ✅ (`=I53/((1+'10. WACC'!$C$16)^I56)`)
+- ⇒ **End-of-year discounting confirmed** (no mid-year convention). Single constant WACC for all years.
+
+**Reconciliation (2026):** 139,322 / 1.0917 = 127,614 ✓ (implied WACC 9.17%, matching the WACC tab)
+
+**PV of UFCF (2026 → 2035):** 127,614 / 126,466 / 125,187 / 123,475 / 121,376 / 118,004 / 114,097 / 109,704 / 105,015 / 100,431
+**Sum of PV (2026–2035): ≈ 1,171,369** (my sum. Confirm against the Conclusion tab.)
+
+**Interview / design points:**
+- **Valuation date.** Period 1 = FY26, discounted a full year, so the model values Apple as of the **end of FY25 (late Sept 2025)**, consistent with the $3.88T market cap used for WACC weights. The app should make the valuation date explicit. If you value today (late 2026), FY26 is already over and you'd need to roll forward or use a stub period.
+- **Mid-year convention** (discounting by t − 0.5) is common in banking because cash arrives through the year, not all on 31 Dec. It would raise value by roughly (1 + WACC)^0.5 ≈ 4.5%. Worth having as a toggle in the app.
+
+---
+
+## 12. Terminal Value ✅
+
+**Method: Gordon growth only** (no exit-multiple TV; the exit multiple is shown only as an *implied* sanity check).
+
+**Formulas:**
+- Inputs: Year-10 UFCF (241,577), WACC (link to WACC tab, 9.17%), terminal growth **g = 3%** (blue input)
+- `TV = UFCF_2035 × (1 + g) / (WACC − g)` ✅ (`=D3*((1+D5)/(D4-D5))`) → **4,030,234**
+- `PV of TV = TV / (1 + WACC)^10` ✅ (`=D7/((1+D4)^'11. PV of UFCF'!R56)`) → **1,675,483**
+- `EBITDA_2035 = Operating income_2035 + D&A_2035` ✅ (`='11. PV of UFCF'!R26 + R34`) = 266,031 + 21,787 → **287,817**
+- `Implied EV/EBITDA multiple = TV / EBITDA_2035` → **14.0x**
+
+**Derived (my calculations):**
+- Enterprise value ≈ PV of UFCF 1,171,369 + PV of TV 1,675,483 ≈ **2,846,852** (confirm on Conclusion tab)
+- **TV ≈ 59% of EV.** That's normal (typically 50–80%), helped by the long 10-year forecast.
+
+**Interview points:**
+- **3% terminal growth** is at the high end. It's roughly long-run nominal GDP, and a common guideline is that g shouldn't exceed long-run GDP growth (2–3%) or the risk-free rate (4.25% here). Defensible, but expect pushback.
+- **Implied 14.0x EBITDA** is a good cross-check. Apple trades well above that today (~25x+), so the DCF's terminal assumptions are conservative relative to the market. That partly explains why the DCF price may come in below the share price.
+- Banks usually show **both** methods (Gordon and exit multiple). The app should support both and show each one's implied counterpart (implied multiple / implied growth).
+
+**Impact of the CAPM error (EV level, before the equity bridge):**
+| | Template WACC 9.17% | Correct WACC 8.76% |
+|---|---|---|
+| PV of UFCF | 1,171,396 | 1,195,193 |
+| TV | 4,030,549 | 4,319,866 |
+| PV of TV | 1,675,689 | 1,865,427 |
+| **Enterprise value** | **2,847,085** | **3,060,621** |
+| TV % of EV | 58.9% | 60.9% |
+→ Correcting CAPM raises EV by **~$214bn (+7.5%)**. The per-share impact will be confirmed after the Conclusion tab (the equity bridge adds/subtracts the same cash and debt, so the % effect on equity value is similar or slightly larger).
+
+---
+
+## 13. Conclusion ✅ (one formula error found)
+
+**Header:** "Value (as of Feb'26)"
+
+| Line | Value | Formula |
+|---|---|---|
+| PV of cash flows | 1,171,369 | sum of PV of UFCF ✓ |
+| PV of terminal value | 1,675,483 | from TV tab ✓ |
+| **Total PV (enterprise value)** | **2,846,852** | sum |
+| % of EV from TV | 58.9% | |
+| (+) Cash & equivalents | 132,420 | input |
+| (−) Total debt | (90,510) | input (stored negative) |
+| **Value of equity** | **2,888,762** | ✅ `=SUM(D5,D8,D9)` |
+| Shares outstanding | 14,681 | ⚠️ labelled "#000's" but actually **millions** (14.68bn shares) |
+| **Implied price per share** | **$196.8** | equity / shares 🟡 |
+| Current price | $263.8 | input |
+| Premium/discount to current | 34.1% | ⚠️ `=D15/D14-1` |
+
+**Equity bridge:** `Equity = EV + Cash − Debt` (no minority interest or preferred, which is fine for Apple).
+
+### ⚠️ Error #2: upside/downside is calculated backwards
+- Formula: `Current price / Implied price − 1` = 263.8 / 196.8 − 1 = **+34.1%**
+- Correct: `Implied price / Current price − 1` = 196.8 / 263.8 − 1 = **−25.4%**
+- The sheet presents a +34% figure when the model actually says Apple is **~25% overvalued**. The number shown is "how much the current price exceeds the DCF value", not "upside to the DCF value".
+- **Engine rule:** `upside = implied_price / current_price − 1` (negative = stock looks overvalued).
+
+### Other issues to note
+- **Units label:** shares say "#000's" but must be millions for the maths to work. Cosmetic, but sloppy.
+- **Valuation date mismatch:** header says Feb '26, but discounting treats FY26 as a full year away (i.e. valuing at end of FY25, Sept 2025). If the date is really Feb '26, about 5 months of FY26 have already passed and cash flows should be discounted by a stub period. The app should take an explicit valuation date and compute discount periods from it.
+- **Cash definition:** 132,420 should be checked. Apple holds large long-term marketable securities, and whether those are counted as "cash" materially changes equity value. Interview point.
+- **Share count:** check whether 14,681m is basic or diluted. A DCF should use **diluted** shares (especially relevant given the SBC add-back).
+
+### Impact of both corrections (my calculations)
+| | Template | Correct CAPM |
+|---|---|---|
+| WACC | 9.17% | 8.76% |
+| Enterprise value | 2,846,852 | 3,060,621 |
+| Equity value | 2,888,762 | 3,102,531 |
+| **Implied price** | **$196.8** | **$211.3** |
+| vs current $263.8 | **−25.4%** (sheet shows +34.1%) | **−19.9%** |
+
+→ Fixing CAPM adds about **+$14.6/share (+7.4%)**. The conclusion is still "overvalued", but by ~20% rather than ~25%.
+
+**Interview story:** "I rebuilt a published Apple DCF and found two errors: a CAPM formula that multiplied the risk-free rate by beta (overstating WACC by 0.4pp and understating value by ~$15/share), and an upside formula calculated backwards, which showed +34% when the model actually implied ~20–25% downside."
+
+---
+
+## 14. Sensitivity ✅ (confirmed stale: pasted values)
+
+**Layout:** implied share price grid
+- Rows: **WACC** from 11.0% down to 7.0%, in 0.5% steps (9 rows)
+- Columns: **terminal growth** from −0.5% to 4.5%, in 0.5% steps (11 columns)
+- The 9.0%/9.5% × 3.0% cells are boxed (bracketing the base case of 9.17% / 3%)
+
+**Selected values ($/share):**
+| WACC \ g | −0.5% | 2.0% | 3.0% | 4.5% |
+|---|---|---|---|---|
+| 11.0% | 127.07 | 142.72 | 151.72 | 170.41 |
+| 9.5% | 148.52 | 172.93 | 187.95 | 221.75 |
+| 9.0% | 157.24 | 185.92 | 204.09 | 246.49 |
+| 8.0% | 177.86 | 218.50 | 246.14 | 317.20 |
+| 7.0% | 204.17 | 264.27 | 309.34 | 444.56 |
+
+**⚠️ The table doesn't quite match the live model.** Recalculating with the model's own UFCF, cash, debt and shares:
+| WACC / g | Table | Recalculated | Diff |
+|---|---|---|---|
+| 9.0% / 3.0% | 204.09 | 202.64 | +0.7% |
+| 9.5% / 3.0% | 187.95 | 186.61 | +0.7% |
+| 11.0% / −0.5% | 127.07 | 126.17 | +0.7% |
+| 7.0% / 4.5% | 444.56 | 441.39 | +0.7% |
+
+A constant +0.7% gap across every cell suggests the table was **pasted as values from an earlier version** of the model (e.g. a different share count, ~14,576m vs 14,681m), not calculated live. Google Sheets has no built-in data table, so this is common. **Confirmed:** the cells are typed values, not formulas, so the table no longer reflects the model.
+
+**Engine rule:** the sensitivity grid must be **recalculated live** from the engine (loop over WACC × g), never stored. Its centre cell must equal the headline implied price; add a test for this.
+
+**Interview points:**
+- Range is huge: $127 to $445 per share. That shows how much a DCF depends on two assumptions.
+- Even the most generous common case (7% WACC, 3% g → $309) is needed just to justify the current $263.8. The market is pricing in lower risk or higher long-run growth than this model.
+
+---
+
+## Summary: engine deviations from the template
+| # | Template | Engine | Why |
+|---|---|---|---|
+| 1 | Cost of equity = (Rf + ERP) × β | Rf + β × ERP | CAPM error |
+| 2 | Upside = current / implied − 1 | implied / current − 1 | Formula reversed |
+| 3 | Scenario selector: anything ≠ 1, 2 → Downside | Validate ∈ {1, 2, 3} | Avoid silent errors |
+| 4 | Duplicated / recalculated inputs across tabs | Single source of truth | Integrity |
+| 5 | Sensitivity table stored as values | Recalculated live | Consistency |
+| 6 | Valuation date implicit | Explicit input; end-of-year default, mid-year toggle | Correctness |
+
+Everything else (revenue build, margins, NOPAT, D&A, SBC add-back, WC as % of Δrevenue added as cash inflow, capex, end-of-year discounting, Gordon TV at 3%, EV → equity bridge) follows the template exactly.
+
+**Test fixtures:** match the template exactly through UFCF (within rounding), then use hand-calculated corrected values for WACC (8.76%), EV (~3,060,621) and implied price (~$211.3). Also keep a "template mode" test: with the template's WACC of 9.17%, the engine should reproduce $196.8.
+
+---
+
+## Open questions
+- [x] Sensitivity grid is pasted values (stale)
+- [ ] Cash 132,420: includes long-term marketable securities?
+- [ ] Shares 14,681m: basic or diluted?
+- [x] Revenue (P) growth row: nested IF on the Assumptions selector
+- [x] Scenario inputs live on Assumptions. The Revenue (P) copies are unused hardcodes.
+- [x] Revenue (P) FY25 is hardcoded, not linked to Revenue (H)
+- [x] 2035 rates filled in
+- [ ] Revenue (H) formulas (growth, total), still 🟡. Low priority, the numbers reconcile.
+- [x] Margin rows are typed in (GM at 1 dp; OM and SG&A/R&D with hidden decimals)
+- [x] SG&A % is typed in, not a formula
+- [ ] (Optional) Full-precision values for Base OM and R&D rows, for exact test matching
+- [x] NOPAT tab rows 20–27: recalculated locally (same formulas), not linked to Costs
+- [x] D&A and SBC are % of total net sales
+- [x] Capex is % of total net sales
+- [x] "% change in working capital" = 8% of the change in revenue
+- [x] Change in WC is **added** in UFCF (cash flow statement sign: positive = inflow)
+- [x] SBC is **added back** in UFCF
+- [x] WACC formula confirmed as (Rf + ERP) × β, a CAPM error. Engine uses correct CAPM.
+- [x] WACC inputs are typed at displayed precision (only Rf has hidden decimals: 4.25%)
+- [x] End-of-year discounting confirmed
+- [x] Terminal value: Gordon growth only (g = 3%); exit multiple shown as implied (14.0x)
