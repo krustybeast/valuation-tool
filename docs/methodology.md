@@ -405,7 +405,7 @@ The template's WACC is **~0.4pp too high**, which **understates** the valuation.
 
 **Engine decision (decided):**
 - **Correct CAPM** (`Ke = Rf + β × ERP`), deviation #1. The template's formula is not implemented; "template mode" passes the template's 9.1739% WACC directly to the DCF.
-- **Weights from market values**, not typed percentages (deviation #9): `%E = E / (E + D)`, `%D = D / (E + D)`, with E = $3.88T market cap and D = $90,510M total debt (the same debt figure as the Conclusion tab's equity bridge). Weights 97.72% / 2.28% → **corrected WACC = 8.7597%** (headline test value). With the template's rounded 97.7% / 2.3%, the same formula gives **8.7587%** (kept as one test). The 0.001pp gap moves the implied price by about $0.04, so it stays ≈ $211.3.
+- **Weights from market values**, not typed percentages (deviation #9): `%E = E / (E + D)`, `%D = D / (E + D)`, with E = $3.88T market cap and D = $90,510M total debt (the same debt figure as the Conclusion tab's equity bridge). Weights 97.72% / 2.28% → **corrected WACC = 8.7597%** (headline test value). With the template's rounded 97.7% / 2.3%, the same formula gives **8.7587%** (kept as one test). The 0.001pp gap moves the implied price by only about $0.04 (headline $211.39, see §13).
 - The WACC tax rate is its own input (16%), not the projection's year-by-year tax row.
 - WACC > terminal growth is validated in the DCF step, which knows g.
 
@@ -421,11 +421,19 @@ The template's WACC is **~0.4pp too high**, which **understates** the valuation.
 **Reconciliation (2026):** 139,322 / 1.0917 = 127,614 ✓ (implied WACC 9.17%, matching the WACC tab)
 
 **PV of UFCF (2026 → 2035):** 127,614 / 126,466 / 125,187 / 123,475 / 121,376 / 118,004 / 114,097 / 109,704 / 105,015 / 100,431
-**Sum of PV (2026–2035): ≈ 1,171,369** (my sum. Confirm against the Conclusion tab.)
+**Sum of PV (2026–2035): 1,171,369** (matches the Conclusion tab ✓; the engine on the template's own UFCF gives 1,171,370).
 
 **Interview / design points:**
-- **Valuation date.** Period 1 = FY26, discounted a full year, so the model values Apple as of the **end of FY25 (late Sept 2025)**, consistent with the $3.88T market cap used for WACC weights. The app should make the valuation date explicit. If you value today (late 2026), FY26 is already over and you'd need to roll forward or use a stub period.
-- **Mid-year convention** (discounting by t − 0.5) is common in banking because cash arrives through the year, not all on 31 Dec. It would raise value by roughly (1 + WACC)^0.5 ≈ 4.5%. Worth having as a toggle in the app.
+- **Valuation date.** Period 1 = FY26, discounted a full year, so the model values Apple as of the **end of FY25 (27 Sept 2025)**, consistent with the $3.88T market cap used for WACC weights. If you value today (late 2026), FY26 is already over and you'd need to roll forward or use a stub period.
+- **Mid-year convention** (discounting by t − 0.5) is common in banking because cash arrives through the year, not all on 31 Dec. With the Gordon TV also moved to N − 0.5 (see §12), every PV scales by (1 + WACC)^0.5, so value rises by **≈ 4.2%** (engine: $211.39 → **$220.33**).
+
+**Engine timing (deviation #6, decided):**
+- Inputs: `last_fiscal_year_end` (Apple: 2025-09-27) and `valuation_date`, which **defaults to the last fiscal year end**, giving stub = 1 and periods 1…10: the template exactly.
+- `stub = days(valuation date → FY1 end) / days(last FY end → FY1 end)`, FY1 end = last FY end + 1 year. Valuation date must be in [last FY end, FY1 end).
+- Year-1 UFCF is scaled by the stub (the part of FY26 not yet elapsed). Later years are full.
+- End-of-year periods: `stub, stub + 1, …, stub + N − 1`. Mid-year: `stub / 2` for year 1, then `stub + t − 1.5` (each year's midpoint).
+- Cash and debt are assumed to be as of the valuation date.
+- Example: valuing at 15 Feb 2026 (stub 0.614) gives $214.79 (engine, end-of-year).
 
 ---
 
@@ -449,15 +457,20 @@ The template's WACC is **~0.4pp too high**, which **understates** the valuation.
 - **Implied 14.0x EBITDA** is a good cross-check. Apple trades well above that today (~25x+), so the DCF's terminal assumptions are conservative relative to the market. That partly explains why the DCF price may come in below the share price.
 - Banks usually show **both** methods (Gordon and exit multiple). The app should support both and show each one's implied counterpart (implied multiple / implied growth).
 
-**Impact of the CAPM error (EV level, before the equity bridge):**
-| | Template WACC 9.17% | Correct WACC 8.76% |
-|---|---|---|
-| PV of UFCF | 1,171,396 | 1,195,193 |
-| TV | 4,030,549 | 4,319,866 |
-| PV of TV | 1,675,689 | 1,865,427 |
-| **Enterprise value** | **2,847,085** | **3,060,621** |
-| TV % of EV | 58.9% | 60.9% |
-→ Correcting CAPM raises EV by **~$214bn (+7.5%)**. The per-share impact will be confirmed after the Conclusion tab (the equity bridge adds/subtracts the same cash and debt, so the % effect on equity value is similar or slightly larger).
+**Engine decision: TV discount period under mid-year (decided).** End-of-year: PV of TV discounted from year N (template). **Mid-year on: the Gordon TV is discounted at N − 0.5** (in general, the final year's cash-flow period). Reason: the Gordon formula values a perpetuity of cash flows that also arrive mid-year, so it moves half a year earlier with them. **An exit-multiple TV (not built yet) would stay at N**, because it prices the business at a point in time (year-end), not a stream of cash flows.
+
+**Impact of the CAPM error (EV level, before the equity bridge; engine figures, end-of-year):**
+| | Template sheet (9.1739%) | Engine, template mode (9.1739%) | Engine, corrected (8.7597%) |
+|---|---|---|---|
+| PV of UFCF | 1,171,369 | 1,171,621 | 1,195,466 |
+| TV | 4,030,234 | 4,031,313 | 4,321,208 |
+| PV of TV | 1,675,483 | 1,675,939 | 1,866,055 |
+| **Enterprise value** | **2,846,852** | **2,847,561** | **3,061,522** |
+| TV % of EV | 58.9% | 58.9% | 61.0% |
+| Implied EV/EBITDA | 14.0x | 14.0x | 15.0x |
+
+The engine-vs-sheet gap in template mode (+0.02% EV) comes only from the 1-dp margin inputs (see §3 "Testing tolerance"). Fed the template's own UFCF, the engine reproduces the sheet within 0.001%.
+→ Correcting CAPM raises EV by **$213,961M (+7.5%)** (engine template mode → engine corrected).
 
 ---
 
@@ -493,16 +506,18 @@ The template's WACC is **~0.4pp too high**, which **understates** the valuation.
 - **Cash definition:** 132,420 should be checked. Apple holds large long-term marketable securities, and whether those are counted as "cash" materially changes equity value. Interview point.
 - **Share count:** check whether 14,681m is basic or diluted. A DCF should use **diluted** shares (especially relevant given the SBC add-back).
 
-### Impact of both corrections (my calculations)
-| | Template | Correct CAPM |
-|---|---|---|
-| WACC | 9.17% | 8.76% |
-| Enterprise value | 2,846,852 | 3,060,621 |
-| Equity value | 2,888,762 | 3,102,531 |
-| **Implied price** | **$196.8** | **$211.3** |
-| vs current $263.8 | **−25.4%** (sheet shows +34.1%) | **−19.9%** |
+### Impact of both corrections (engine figures)
+| | Template sheet | Engine, template mode | Engine, corrected |
+|---|---|---|---|
+| WACC | 9.1739% | 9.1739% | **8.7597%** |
+| Enterprise value | 2,846,852 | 2,847,561 | 3,061,522 |
+| Equity value | 2,888,762 | 2,889,471 | 3,103,432 |
+| **Implied price** | **$196.8** | **$196.82** | **$211.39** |
+| vs current $263.8 | sheet shows +34.1% (reversed); correct −25.4% | −25.4% | **−19.9%** |
 
-→ Fixing CAPM adds about **+$14.6/share (+7.4%)**. The conclusion is still "overvalued", but by ~20% rather than ~25%.
+→ Fixing CAPM adds **+$14.57/share (+7.4%)**. The conclusion is still "overvalued", but by ~20% rather than ~25%.
+- **Headline corrected price: $211.39** (full engine chain, 1-dp margin inputs). On the template's own UFCF at the same WACC: $211.34. The 5¢ gap is the hidden-decimal margin inputs.
+- Mid-year convention on: **$220.33**.
 
 **Interview story:** "I rebuilt a published Apple DCF and found two errors: a CAPM formula that multiplied the risk-free rate by beta (overstating WACC by 0.4pp and understating value by ~$15/share), and an upside formula calculated backwards, which showed +34% when the model actually implied ~20–25% downside."
 
@@ -550,14 +565,14 @@ A constant +0.7% gap across every cell suggests the table was **pasted as values
 | 3 | Scenario selector: anything ≠ 1, 2 → Downside | Validate ∈ {1, 2, 3} | Avoid silent errors |
 | 4 | Duplicated / recalculated inputs across tabs | Single source of truth | Integrity |
 | 5 | Sensitivity table stored as values | Recalculated live | Consistency |
-| 6 | Valuation date implicit | Explicit input; end-of-year default, mid-year toggle | Correctness |
+| 6 | Valuation date implicit | Explicit input (defaults to last FY end) with stub period; end-of-year default, mid-year toggle (Gordon TV at N − 0.5 when on) | Correctness |
 | 7 | R&D % and SG&A % of OpEx typed separately | R&D % is the only input; SG&A = OpEx − R&D | One input, split always sums to OpEx (template rows sum to 100%, so results are equivalent) |
 | 8 | SBC always added back | `include_sbc_addback` toggle, **default True** (= template). False drops SBC from UFCF, treating it as a cash cost | SBC add-back is debatable (§6). Default reproduces the template exactly |
 | 9 | WACC weights typed as rounded % (97.7 / 2.3) | Calculated from market cap and debt ($3.88T, $90,510M) | Weights stay consistent with the market inputs; corrected WACC 8.7597% (8.7587% with the template's weights) |
 
 Everything else (revenue build, margins, NOPAT, D&A, SBC add-back, WC as % of Δrevenue added as cash inflow, capex, end-of-year discounting, Gordon TV at 3%, EV → equity bridge) follows the template exactly.
 
-**Test fixtures:** match the template exactly through UFCF (within rounding), then use hand-calculated corrected values for WACC (8.7597% with market-value weights; 8.7587% with the template's rounded weights), EV (~3,060,621) and implied price (~$211.3). Also keep a "template mode" test: with the template's WACC of 9.17%, the engine should reproduce $196.8.
+**Test fixtures:** match the template exactly through UFCF (within rounding), then use hand-calculated corrected values for WACC (8.7597% with market-value weights; 8.7587% with the template's rounded weights), EV (3,061,522) and implied price ($211.39, engine full chain). Also keep a "template mode" test: with the template's WACC of 9.17%, the engine should reproduce $196.8.
 
 ---
 

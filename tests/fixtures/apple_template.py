@@ -1,10 +1,13 @@
 """Apple inputs and check values, transcribed from docs/methodology.md.
 
-Sections: revenue (§1–3), costs & NOPAT (§3–5), cash flow (§6–9), WACC (§10). Later modules append their own.
+Sections: revenue (§1–3), costs & NOPAT (§3–5), cash flow (§6–9), WACC (§10), DCF (§11–13). Later modules append their own.
 Units: $M. Rates as decimals (0.07 = 7%).
 """
 
+from datetime import date
+
 from engine.cash_flow import CashFlowAssumptions
+from engine.dcf import DcfAssumptions, EquityBridgeInputs
 from engine.operating import OperatingAssumptions
 from engine.revenue import Segment
 from engine.scenarios import Scenario, ScenarioRow
@@ -304,3 +307,58 @@ EXPECTED_WACC = 0.087597  # corrected CAPM, market-value weights (headline)
 EXPECTED_WACC_TEMPLATE_WEIGHTS = 0.087587  # corrected CAPM, template's 97.7% / 2.3%
 TEMPLATE_WACC = 0.091739  # template's (Rf + ERP) × β; for dcf.py template-mode test
 WACC_TOLERANCE = 0.000001  # ±0.0001pp: check values are given to 4 dp of a percent
+
+
+# =============================================================================
+# DCF (methodology.md §11 PV of UFCF, §12 Terminal Value, §13 Conclusion)
+# =============================================================================
+FY25_END = date(2025, 9, 27)  # Apple FY25 year end; default valuation date (no stub)
+TERMINAL_GROWTH = 0.03  # Gordon growth g (template input)
+CASH = 132_420  # $M, cash & equivalents (open question: incl. LT securities?)
+# TOTAL_DEBT (90,510) is defined in the WACC section and reused for the bridge.
+DILUTED_SHARES = 14_681  # millions; labelled "#000's" on the sheet. Basic vs diluted unconfirmed
+CURRENT_PRICE = 263.8  # $ per share
+
+
+def apple_bridge() -> EquityBridgeInputs:
+    return EquityBridgeInputs(
+        cash=CASH, debt=TOTAL_DEBT, diluted_shares=DILUTED_SHARES, current_price=CURRENT_PRICE
+    )
+
+
+def apple_dcf_assumptions(wacc: float, **kwargs) -> DcfAssumptions:
+    return DcfAssumptions(
+        wacc=wacc, terminal_growth=TERMINAL_GROWTH, last_fiscal_year_end=FY25_END, **kwargs
+    )
+
+
+# --- Check values: template sheet (WACC 9.1739%) --------------------------------
+TEMPLATE_PV_UFCF = (
+    127_614, 126_466, 125_187, 123_475, 121_376,
+    118_004, 114_097, 109_704, 105_015, 100_431,
+)
+TEMPLATE_SUM_PV_UFCF = 1_171_369
+TEMPLATE_TERMINAL_VALUE = 4_030_234
+TEMPLATE_PV_TERMINAL_VALUE = 1_675_483
+TEMPLATE_EBITDA_2035 = 287_817
+TEMPLATE_IMPLIED_EV_EBITDA = 14.0
+TEMPLATE_ENTERPRISE_VALUE = 2_846_852
+TEMPLATE_TV_PCT_OF_EV = 0.589
+TEMPLATE_EQUITY_VALUE = 2_888_762
+TEMPLATE_IMPLIED_PRICE = 196.8
+TEMPLATE_UPSIDE_AS_SHOWN = 0.341  # reversed formula: current / implied − 1
+# The sheet's WACC is shown to 4 dp, so TV-driven values carry ~1e-5 relative noise.
+TEMPLATE_REL_TOL = 0.00002
+
+# --- Check values: engine, corrected WACC 8.7597% (full chain, 1-dp inputs) -----
+EXPECTED_SUM_PV_UFCF = 1_195_466
+EXPECTED_TERMINAL_VALUE = 4_321_208
+EXPECTED_PV_TERMINAL_VALUE = 1_866_055
+EXPECTED_ENTERPRISE_VALUE = 3_061_522
+EXPECTED_TV_PCT_OF_EV = 0.6095
+EXPECTED_IMPLIED_EV_EBITDA = 15.01
+EXPECTED_EQUITY_VALUE = 3_103_432
+EXPECTED_IMPLIED_PRICE = 211.39  # headline corrected price
+EXPECTED_UPSIDE = -0.1987
+EXPECTED_IMPLIED_PRICE_TEMPLATE_UFCF = 211.34  # same WACC, template's own UFCF
+EXPECTED_IMPLIED_PRICE_MID_YEAR = 220.33  # mid-year, Gordon TV at N − 0.5
