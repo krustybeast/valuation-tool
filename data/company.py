@@ -26,10 +26,18 @@ class CompanyData:
     # The template's own (wrong-CAPM) WACC, for "template mode". None hides the option:
     # only the template company has a template to reproduce.
     template_wacc: float | None = None
+    # Where each figure came from: (item, value as shown, source). Empty for the example.
+    sources: tuple[tuple[str, str, str], ...] = ()
+    warnings: tuple[str, ...] = ()  # data gaps and fallbacks the user should check
+    raw_beta: float | None = None  # Yahoo's raw beta, shown beside the (adjusted) default
+    # "SG&A & other" when the historical SG&A plug includes other operating lines.
+    sga_label: str = "SG&A"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "historical_years", tuple(self.historical_years))
         object.__setattr__(self, "projection_years", tuple(self.projection_years))
+        object.__setattr__(self, "sources", tuple(tuple(row) for row in self.sources))
+        object.__setattr__(self, "warnings", tuple(self.warnings))
         if not self.name or not self.ticker:
             raise ValueError("Company name and ticker must not be empty")
         n_hist = {len(s.historical) for s in self.defaults.segments}

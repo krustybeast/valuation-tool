@@ -2,7 +2,8 @@
 
 Company-agnostic: every default, year label and segment expander comes from a
 CompanyData (data/company.py). Apple (the methodology.md template) is the default
-company; another can be put in session state under COMPANY_STATE_KEY.
+company; the sidebar's company picker loads a live ticker (data/live_company.py), or
+a test can put any CompanyData in session state under COMPANY_STATE_KEY.
 
 The sidebar collects raw values (rates typed in percent). They are then turned into
 engine dataclasses and valued with one engine.model.run_model() call. All validation
@@ -25,6 +26,8 @@ import streamlit as st
 
 from data.apple_example import apple_company
 from data.company import CompanyData
+from data.edgar import EdgarError
+from data.live_company import CompanyLoadError, load_company
 from engine.cash_flow import CashFlowAssumptions
 from engine.dcf import EquityBridgeInputs, fiscal_year_end_after
 from engine.model import ModelInputs, ModelResult, run_model
@@ -46,6 +49,17 @@ PCT_STEP = 0.1  # +/- buttons on percent inputs, in percentage points
 # the sidebar widgets were last filled from (a change clears them, see main()).
 COMPANY_STATE_KEY = "company"
 LOADED_COMPANY_STATE_KEY = "loaded_company_key"
+# The last live ticker loaded, so switching to the Apple example and back keeps it.
+LIVE_COMPANY_STATE_KEY = "live_company"
+# Company-picker widgets and messages: kept when the inputs are cleared.
+LOADER_KEY_PREFIX = "loader_"
+SOURCE_KEY = LOADER_KEY_PREFIX + "source"
+TICKER_KEY = LOADER_KEY_PREFIX + "ticker"
+PRICE_OVERRIDE_KEY = LOADER_KEY_PREFIX + "price"
+LOAD_ERROR_KEY = LOADER_KEY_PREFIX + "error"
+SOURCE_APPLE = "Apple example (template)"
+SOURCE_LIVE = "Live ticker (SEC + Yahoo)"
+KEPT_STATE_KEYS = {COMPANY_STATE_KEY, LIVE_COMPANY_STATE_KEY}
 
 # "Other projections" editor: column → help text.
 OTHER_LINES = {
@@ -160,10 +174,50 @@ def _scenario_line(label: str, key: str, row: ScenarioRow, years: list[str]) -> 
 
 
 def _clear_inputs() -> None:
-    """Drop every widget value (back to the company's defaults); keep the company itself."""
+    """Drop every input value (back to the company's defaults). Keeps the company and
+    the company picker."""
     for key in list(st.session_state.keys()):
-        if key != COMPANY_STATE_KEY:
+        if key not in KEPT_STATE_KEYS and not str(key).startswith(LOADER_KEY_PREFIX):
             del st.session_state[key]
+
+
+def _on_source_change() -> None:
+    """Apple example ↔ the last loaded live ticker (if any)."""
+    if st.session_state[SOURCE_KEY] == SOURCE_APPLE:
+        st.session_state[COMPANY_STATE_KEY] = None
+    else:
+        st.session_state[COMPANY_STATE_KEY] = st.session_state.get(LIVE_COMPANY_STATE_KEY)
+
+
+def company_picker() -> None:
+    """Sidebar: Apple example or a live ticker. Loading puts the company in session state;
+    current_company() then resets the inputs to its defaults."""
+    sb = st.sidebar
+    sb.radio("Company", (SOURCE_APPLE, SOURCE_LIVE), key=SOURCE_KEY, on_change=_on_source_change)
+    if st.session_state[SOURCE_KEY] != SOURCE_LIVE:
+        return
+    with sb.form("loader_form"):
+        ticker = st.text_input("Ticker", key=TICKER_KEY, placeholder="e.g. MSFT")
+        price_override = st.number_input(
+            "Price override ($, 0 = Yahoo)", min_value=0.0, step=1.0, format="%.2f",
+            key=PRICE_OVERRIDE_KEY,
+            help="Only needed if Yahoo has no price. Every input stays editable after loading.",
+        )
+        submitted = st.form_submit_button("Load", width="stretch")
+    if submitted:
+        st.session_state.pop(LOAD_ERROR_KEY, None)
+        try:
+            with st.spinner(f"Loading {ticker.strip().upper()} from SEC EDGAR and Yahoo…"):
+                company = load_company(ticker, price_override=price_override or None)
+        except (EdgarError, CompanyLoadError, ValueError) as err:
+            st.session_state[LOAD_ERROR_KEY] = str(err)
+        else:
+            st.session_state[LIVE_COMPANY_STATE_KEY] = company
+            st.session_state[COMPANY_STATE_KEY] = company
+    if error := st.session_state.get(LOAD_ERROR_KEY):
+        sb.error(error)
+    elif st.session_state.get(LIVE_COMPANY_STATE_KEY) is None:
+        sb.info("Enter a US ticker and press Load. The Apple example is shown until then.")
 
 
 def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGenerator]:
@@ -214,6 +268,11 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
             rf = _pct_input("Risk-free rate (%)", w.risk_free_rate, "rf", "10-year US Treasury yield")
             erp = _pct_input("Equity risk premium (%)", w.equity_risk_premium, "erp")
             beta = st.number_input("Levered beta", value=w.beta, step=0.05, format="%.2f", key="beta")
+            if company.raw_beta is not None:
+                st.caption(
+                    f"Raw beta (Yahoo, 5-year monthly): {company.raw_beta:.2f}. "
+                    "Default is Blume-adjusted: 0.67 × raw + 0.33."
+                )
             kd = _pct_input(
                 "Pre-tax cost of debt (%)", w.pre_tax_cost_of_debt, "kd",
                 "Ideally the current yield to maturity on the company's debt",
@@ -531,7 +590,7 @@ def revenue_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
     return lines
 
 
-def operating_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
+def operating_lines(inputs: ModelInputs, result: ModelResult, sga_label: str = "SG&A") -> list[Line]:
     h, hop, op = inputs.historicals, result.historical_operating, result.operating
     return [
         Line("Total net sales", result.historical_revenue.totals, result.revenue.totals),
@@ -539,7 +598,7 @@ def operating_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
         Line("Gross profit", hop.gross_profit, op.gross_profit, total=True),
         Line("COGS", h.cogs, op.cogs, historical_is_input=True),
         Line("R&D", h.rd, op.rd, historical_is_input=True),
-        Line("SG&A", h.sga, op.sga, historical_is_input=True),
+        Line(sga_label, h.sga, op.sga, historical_is_input=True),
         Line("OpEx (GP − EBIT, a plug)", None, op.opex),
         Line(
             "R&D % of OpEx (display only)", None, inputs.operating.rd_share_of_opex,
@@ -604,7 +663,7 @@ def render_projections(company: CompanyData, inputs: ModelInputs, result: ModelR
     with tabs[0]:
         _table(revenue_lines(inputs, result), hist, proj)
     with tabs[1]:
-        _table(operating_lines(inputs, result), hist, proj)
+        _table(operating_lines(inputs, result, company.sga_label), hist, proj)
         st.caption("EBIT is driven by the operating margin; OpEx is the plug and the R&D/SG&A split is display only.")
     with tabs[2]:
         _table(cash_flow_lines(inputs, result), hist, proj)
@@ -779,7 +838,23 @@ def current_company() -> CompanyData:
     return company
 
 
+def render_sources(company: CompanyData) -> None:
+    """Where every figure came from, and what to check (live tickers only)."""
+    if not company.sources and not company.warnings:
+        return
+    label = f"Data sources and checks ({len(company.warnings)} to check)"
+    with st.expander(label, expanded=bool(company.warnings)):
+        for warning in company.warnings:
+            st.warning(warning)
+        if company.sources:
+            st.dataframe(
+                pd.DataFrame(company.sources, columns=["Item", "Value", "Source"]),
+                hide_index=True, width="stretch",
+            )
+
+
 def main() -> None:
+    company_picker()
     company = current_company()
     st.set_page_config(page_title=f"{company.ticker} DCF", layout="wide")
     raw, wacc_box = sidebar(company)
@@ -792,6 +867,7 @@ def main() -> None:
         f"(ended {company.defaults.last_fiscal_year_end:%d %b %Y}). $M unless stated. "
         f"Data: {company.data_source}."
     )
+    render_sources(company)
 
     try:
         inputs = build_model_inputs(raw, company)

@@ -31,7 +31,7 @@ import json
 import os
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from functools import lru_cache
 from pathlib import Path
@@ -106,6 +106,9 @@ DEPRECIATION_TAGS = ("Depreciation",)
 AMORTIZATION_TAGS = ("AmortizationOfIntangibleAssets",)
 SBC_TAGS = ("ShareBasedCompensation", "AllocatedShareBasedCompensationExpense")
 CAPEX_TAGS = ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquireProductiveAssets")
+# For the cost-of-debt default (interest ÷ average debt). Apple stopped tagging interest
+# after FY23, so it can be missing; the default then falls back to Rf + a spread.
+INTEREST_EXPENSE_TAGS = ("InterestExpenseNonoperating", "InterestExpense", "InterestExpenseDebt")
 
 
 @dataclass(frozen=True)
@@ -300,6 +303,19 @@ class EdgarData:
     balance_sheet: BalanceSheet
     shares: SharesOutstanding
     warnings: tuple[str, ...]
+    # Cost-of-debt inputs: the latest fiscal year's interest expense ($M, positive) and
+    # total debt (approved definition) at the last two fiscal year ends, oldest first.
+    # Missing pieces are None / empty; the default then falls back (engine/defaults.py).
+    interest_expense: float | None = None
+    fiscal_year_end_debt: tuple[float, ...] = ()
+    cost_of_debt_sources: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def average_debt(self) -> float | None:
+        """Average of the last two fiscal year ends' debt (None if either is missing)."""
+        if len(self.fiscal_year_end_debt) != 2:
+            return None
+        return sum(self.fiscal_year_end_debt) / 2
 
 
 # --- Parsing (pure) -----------------------------------------------------------------------
@@ -700,6 +716,7 @@ def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mappi
     history = annual_history(us_gaap)
     sheet = balance_sheet(us_gaap)
     shares, share_warnings = shares_outstanding(us_gaap, dei, history.fiscal_year_ends[-1])
+    interest, year_end_debt, debt_sources = cost_of_debt_inputs(us_gaap, history.fiscal_year_ends)
     return EdgarData(
         ticker=ticker,
         cik=cik,
@@ -710,7 +727,39 @@ def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mappi
         balance_sheet=sheet,
         shares=shares,
         warnings=history.warnings + tuple(share_warnings),
+        interest_expense=interest,
+        fiscal_year_end_debt=year_end_debt,
+        cost_of_debt_sources=debt_sources,
     )
+
+
+def cost_of_debt_inputs(
+    us_gaap: Mapping, fiscal_year_ends: Sequence[date]
+) -> tuple[float | None, tuple[float, ...], dict[str, str]]:
+    """(latest FY interest expense, debt at the last two FY ends, sources).
+
+    Debt at a fiscal year end uses the balance sheet rules above, read on exactly that
+    date (the 10-K's own balance sheet), so it matches the year the interest is for.
+    """
+    last = fiscal_year_ends[-1]
+    fact = annual_facts(us_gaap, INTEREST_EXPENSE_TAGS).get(last)
+    sources = {"Interest expense": _source([fact]) if fact else f"not reported for FY{last.year}"}
+    debts = []
+    for end in fiscal_year_ends[-2:]:
+        try:
+            sheet = balance_sheet(us_gaap, on_or_before=end)
+        except EdgarError:
+            break
+        if sheet.as_of != end:
+            break  # no balance sheet on that exact date
+        debts.append(sheet.debt)
+    if len(debts) != 2:
+        debts = []
+    sources["Average debt"] = (
+        f"debt at FY{fiscal_year_ends[-2].year} and FY{last.year} year ends (10-K balance sheets)"
+        if debts else "not available"
+    )
+    return (abs(fact.value) if fact else None), tuple(debts), sources
 
 
 def normalize_ticker(ticker: str) -> str:

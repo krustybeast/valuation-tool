@@ -1,8 +1,8 @@
 # Valuation Tool
 
-A Streamlit app that values a public company the way investment bankers do: an unlevered free cash flow DCF built by revenue segment, with per-line Upside / Base / Downside scenarios, a WACC build, an EV → equity bridge and a WACC × terminal growth sensitivity grid. Apple is pre-loaded. Every assumption is editable and the outputs recalculate on each change.
+A Streamlit app that values a public company the way investment bankers do: an unlevered free cash flow DCF built by revenue segment, with per-line Upside / Base / Downside scenarios, a WACC build, an EV → equity bridge and a WACC × terminal growth sensitivity grid. Apple is pre-loaded from the template; any US-listed ticker loads live from SEC EDGAR (financials) and Yahoo Finance (price, beta, 10-year Treasury), with default assumptions set from its history. Every assumption is editable and the outputs recalculate on each change.
 
-Trading comps, live data by ticker and a football field chart are planned (see CLAUDE.md, "Build phases").
+Trading comps and a football field chart are planned (see CLAUDE.md, "Build phases").
 
 ## Run it
 
@@ -14,10 +14,19 @@ python3.14 -m venv .venv
 .venv/bin/streamlit run app.py
 ```
 
+Live tickers need a contact for SEC's API (SEC requires one for automated requests). Create a `.env` file in the project folder (it is gitignored) with one line:
+
+```
+SEC_USER_AGENT="<your name> <your email address>"
+```
+
+Then choose "Live ticker" in the sidebar, type a ticker and press Load. Banks, insurers and REITs are rejected: an unlevered DCF doesn't fit them.
+
 ## Tests
 
 ```bash
-.venv/bin/pytest
+.venv/bin/pytest          # offline: recorded SEC data and fake Yahoo responses
+.venv/bin/pytest --live   # also hits SEC and Yahoo (needs .env)
 ```
 
 The engine tests check every module against the check values in [docs/methodology.md](docs/methodology.md). The app tests (Streamlit `AppTest`, headless) check that the page shows the same values and that each toggle reaches the model.
@@ -46,6 +55,8 @@ The full list is in methodology.md, "Summary: engine deviations from the templat
 | `engine/` | Valuation logic only: no UI, no network calls. `model.run_model()` chains revenue → operating → cash flow → WACC → DCF → sensitivity, calling each step once. |
 | `app.py` | Streamlit UI. Collects inputs, calls `run_model`, formats the results. No finance maths. |
 | `data/apple_example.py` | Apple inputs: the app's defaults and the test fixtures' inputs. |
+| `data/edgar.py`, `data/market.py` | SEC EDGAR financials and Yahoo market data, with caching, rate limits and clear failures. |
+| `engine/defaults.py`, `data/live_company.py` | Default assumptions from a ticker's history, and the loader that puts it all together (every figure carries its source). |
 | `tests/` | pytest suite. `tests/fixtures/apple_template.py` holds the expected values. |
 
 Units are $M for financials, millions for share counts and dollars per share.

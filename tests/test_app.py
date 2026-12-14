@@ -235,3 +235,98 @@ def test_sensitivity_undefined_cells_are_blank_and_uncoloured():
     undefined = prices.isna()
     assert undefined.to_numpy().any()
     assert all(c == "" for c in css.to_numpy()[undefined.to_numpy()])
+
+
+# --- Company picker (live tickers, with the loader faked) ---------------------------------------
+def _ko_company():
+    from data.live_company import build_company
+    from tests.test_live_company import TODAY, _edgar, _market
+
+    return build_company(_edgar("KO"), _market("KO"), TODAY)
+
+
+@pytest.fixture
+def fake_loader(monkeypatch):
+    """Replace the network loader; records the tickers asked for."""
+    from data import live_company
+
+    calls = []
+
+    def load(ticker, price_override=None, **_):
+        calls.append((ticker, price_override))
+        if ticker.strip().upper() == "JPM":
+            from data.edgar import EdgarError
+            raise EdgarError("JPMORGAN CHASE & CO is a financial company (SIC 6021).")
+        return _ko_company()
+
+    monkeypatch.setattr(live_company, "load_company", load)
+    return calls
+
+
+def _live(at: AppTest) -> AppTest:
+    at.radio(key="loader_source").set_value("Live ticker (SEC + Yahoo)").run()
+    return at
+
+
+def _load(at: AppTest, ticker: str) -> AppTest:
+    at.text_input(key="loader_ticker").input(ticker)
+    next(b for b in at.button if b.label == "Load").click().run()
+    assert not at.exception, at.exception
+    return at
+
+
+def test_picker_defaults_to_apple_example():
+    at = _run()
+    assert at.radio(key="loader_source").value == "Apple example (template)"
+    assert not at.text_input  # no ticker form until "Live ticker" is chosen
+
+
+def test_live_mode_keeps_apple_until_a_ticker_is_loaded(fake_loader):
+    at = _live(_run())
+    assert "Apple Inc." in at.title[0].value
+    assert any("Enter a US ticker" in i.value for i in at.sidebar.info)
+    assert fake_loader == []
+
+
+def test_loading_a_ticker_values_it(fake_loader):
+    at = _load(_live(_run()), "ko")
+    ko = _ko_company()
+    assert at.title[0].value == "COCA COLA CO (KO): DCF valuation"
+    assert fake_loader == [("ko", None)]
+    from engine.model import run_model
+    assert _price(at) == pytest.approx(run_model(ko.defaults).dcf.implied_price, abs=0.005)
+    assert at.number_input(key="beta").value == pytest.approx(ko.defaults.wacc_inputs.beta)
+    assert any("Raw beta (Yahoo" in c.value for c in at.sidebar.caption)
+    assert any(e.label.startswith("Data sources and checks") for e in at.expander)
+    assert len(at.warning) == len(ko.warnings)
+    assert not at.checkbox  # no template mode for live tickers
+
+
+def test_load_resets_inputs_to_the_new_defaults(fake_loader):
+    at = _live(_run())
+    at.number_input(key="beta").set_value(2.0).run()
+    _load(at, "KO")
+    assert at.number_input(key="beta").value == pytest.approx(_ko_company().defaults.wacc_inputs.beta)
+
+
+def test_load_error_shown_and_current_company_kept(fake_loader):
+    at = _load(_live(_run()), "JPM")
+    assert any("financial company" in e.value for e in at.sidebar.error)
+    assert "Apple Inc." in at.title[0].value
+    assert _price(at) == pytest.approx(apple.EXPECTED_IMPLIED_PRICE, abs=0.005)
+
+
+def test_switching_back_to_apple_and_to_live_again(fake_loader):
+    at = _load(_live(_run()), "KO")
+    at.radio(key="loader_source").set_value("Apple example (template)").run()
+    assert _price(at) == pytest.approx(apple.EXPECTED_IMPLIED_PRICE, abs=0.005)
+    _live(at)
+    assert at.title[0].value.startswith("COCA COLA CO")
+    assert len(fake_loader) == 1  # restored from session, not reloaded
+
+
+def test_price_override_passed_to_loader(fake_loader):
+    at = _live(_run())
+    at.number_input(key="loader_price").set_value(90.0)
+    _load(at, "KO")
+    assert fake_loader == [("KO", 90.0)]

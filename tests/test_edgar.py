@@ -171,6 +171,27 @@ def test_msft_cash_counts_short_term_investments(msft):
     assert sheet.cash == 20_281 + 44_228  # long-term (equity) investments not counted
 
 
+def test_msft_cost_of_debt_inputs(msft):
+    assert msft.interest_expense == 3_051  # InterestExpenseNonoperating, FY26
+    assert msft.fiscal_year_end_debt == (43_151, 40_294)  # FY25 and FY26 10-K balance sheets
+    assert msft.average_debt == pytest.approx(41_722.5)
+    assert "InterestExpenseNonoperating" in msft.cost_of_debt_sources["Interest expense"]
+
+
+def test_apple_has_no_recent_interest_expense():
+    data = edgar.parse_edgar("AAPL", APPLE_CIK, _submissions("AAPL"), _companyfacts("AAPL"))
+    assert data.interest_expense is None  # untagged since FY23
+    assert data.fiscal_year_end_debt == (98_657, 80_111)  # still read: FY25 and FY26
+    assert "not reported" in data.cost_of_debt_sources["Interest expense"]
+
+
+def test_average_debt_needs_both_year_ends():
+    tax = _tax(CashAndCashEquivalentsAtCarryingValue=[_f(10, "2023-12-31", "2024-02-01")],
+               LongTermDebt=[_f(50, "2023-12-31", "2024-02-01")])
+    interest, debts, _ = edgar.cost_of_debt_inputs(tax, [date(2022, 12, 31), date(2023, 12, 31)])
+    assert (interest, debts) == (None, ())
+
+
 # --- Coca-Cola: no R&D, loans & notes payable ------------------------------------------------
 @pytest.fixture(scope="module")
 def ko() -> edgar.EdgarData:
