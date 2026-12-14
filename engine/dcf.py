@@ -45,8 +45,12 @@ DEFAULT_MID_YEAR_CONVENTION = False
 MID_YEAR_OFFSET = 0.5
 
 
-def _add_one_year(d: date) -> date:
-    """Same calendar date one year later (29 Feb → 28 Feb)."""
+def fiscal_year_end_after(d: date) -> date:
+    """The fiscal year end one year after `d`: same calendar date (29 Feb → 28 Feb).
+
+    Used for FY1 end (the first projected year end). Public so the UI can bound the
+    valuation-date picker without doing date maths itself.
+    """
     try:
         return d.replace(year=d.year + 1)
     except ValueError:
@@ -78,7 +82,7 @@ class DcfAssumptions:
                 f"WACC ({self.wacc:.4%}) must be greater than terminal growth "
                 f"({self.terminal_growth:.4%}); Gordon growth TV is undefined otherwise"
             )
-        fy1_end = _add_one_year(self.last_fiscal_year_end)
+        fy1_end = fiscal_year_end_after(self.last_fiscal_year_end)
         if not self.last_fiscal_year_end <= self.valuation_date < fy1_end:
             raise ValueError(
                 f"Valuation date {self.valuation_date} must be on or after the last fiscal "
@@ -89,7 +93,7 @@ class DcfAssumptions:
     @property
     def stub_fraction(self) -> float:
         """Fraction of projection year 1 remaining after the valuation date (1.0 = none elapsed)."""
-        fy1_end = _add_one_year(self.last_fiscal_year_end)
+        fy1_end = fiscal_year_end_after(self.last_fiscal_year_end)
         return (fy1_end - self.valuation_date).days / (fy1_end - self.last_fiscal_year_end).days
 
 

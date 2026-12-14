@@ -44,6 +44,8 @@ from data.apple_example import (  # noqa: F401  (re-exported inputs)
     apple_bridge,
     apple_cash_flow_assumptions,
     apple_dcf_assumptions,
+    apple_historicals,
+    apple_model_inputs,
     apple_operating_assumptions,
     apple_segments,
     apple_wacc_inputs,
@@ -207,6 +209,7 @@ EXPECTED_IMPLIED_PRICE = 211.39  # headline corrected price
 EXPECTED_UPSIDE = -0.1987
 EXPECTED_IMPLIED_PRICE_TEMPLATE_UFCF = 211.34  # same WACC, template's own UFCF
 EXPECTED_IMPLIED_PRICE_MID_YEAR = 220.33  # mid-year, Gordon TV at N − 0.5
+EXPECTED_IMPLIED_PRICE_TEMPLATE_MODE = 196.82  # full chain at the template's 9.1739% (§13)
 
 
 # =============================================================================

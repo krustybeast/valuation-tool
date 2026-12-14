@@ -12,6 +12,7 @@ from datetime import date
 
 from engine.cash_flow import CashFlowAssumptions
 from engine.dcf import DcfAssumptions, EquityBridgeInputs
+from engine.model import HistoricalInputs, ModelInputs
 from engine.operating import OperatingAssumptions
 from engine.revenue import Segment
 from engine.scenarios import Scenario, ScenarioRow
@@ -223,3 +224,35 @@ def apple_dcf_assumptions(wacc: float, **kwargs) -> DcfAssumptions:
     return DcfAssumptions(
         wacc=wacc, terminal_growth=TERMINAL_GROWTH, last_fiscal_year_end=FY25_END, **kwargs
     )
+
+
+# =============================================================================
+# Full model inputs (engine/model.py)
+# =============================================================================
+def apple_historicals() -> HistoricalInputs:
+    return HistoricalInputs(
+        cogs=HISTORICAL_COGS,
+        rd=HISTORICAL_RD,
+        sga=HISTORICAL_SGA,
+        taxes=HISTORICAL_TAXES,
+        da=HISTORICAL_DA,
+        sbc=HISTORICAL_SBC,
+        capex=HISTORICAL_CAPEX,
+        working_capital_components=HISTORICAL_WC_COMPONENTS,
+    )
+
+
+def apple_model_inputs(**overrides) -> ModelInputs:
+    """Apple's full model inputs (the app's defaults). Keyword overrides replace any field."""
+    fields = dict(
+        segments=apple_segments(),
+        operating=apple_operating_assumptions(),
+        cash_flow=apple_cash_flow_assumptions(),
+        historicals=apple_historicals(),
+        wacc_inputs=apple_wacc_inputs(),
+        bridge=apple_bridge(),
+        terminal_growth=TERMINAL_GROWTH,
+        last_fiscal_year_end=FY25_END,
+    )
+    fields.update(overrides)
+    return ModelInputs(**fields)

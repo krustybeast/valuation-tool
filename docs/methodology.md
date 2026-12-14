@@ -578,6 +578,15 @@ A constant +0.7% gap across every cell suggests the table was **pasted as values
 
 ---
 
+## Engine wiring (`engine/model.py`) ✅
+
+No new calculations. `run_model` calls each step once, in model order (revenue → operating → cash flow → WACC → DCF → sensitivity), so the chain lives in one place (deviation #4). Three wiring rules:
+- **Template mode:** an optional WACC override replaces the computed WACC in the DCF and sensitivity grid; the correct-CAPM build is still calculated and shown (§10).
+- **One debt figure** feeds both the WACC weight and the equity bridge (both $90,510M for Apple, §10, §13); inputs where they differ are rejected.
+- **Year-1 UFCF growth** is measured against the last historical UFCF (FY25 99,177), with the SBC toggle applied to both. Engine: +40.38% vs the template's 40.5% (1-dp margin inputs, §3).
+
+---
+
 ## Summary: engine deviations from the template
 | # | Template | Engine | Why |
 |---|---|---|---|
