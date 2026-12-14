@@ -370,7 +370,7 @@ Growth: 40.5% / 8.2% / 8.1% / 7.7% / 7.3% / 6.1% / 5.6% / 5.0% / 4.5% / 4.4%
 **Confirmed formula (C16):** `=(C3+C4)*C5*C6 + C9*(1-C10)*C11`
 i.e. `WACC = (Rf + ERP) × β × %E + Kd × (1 − t) × %D`. The cost of equity term is **wrong** (see below).
 
-**Exact values checked:** Rf (C3) = **4.25%** (displays 4.3%). All other inputs (β 1.1, ERP 4.2%, %E 97.7%, Kd 4.8%, t 16%, %D 2.3%) are typed in at the displayed precision. Template WACC = **9.1739%** (reconciles with the PV tab's implied 9.1735%). Corrected WACC = **8.7587%**.
+**Exact values checked:** Rf (C3) = **4.25%** (displays 4.3%). All other inputs (β 1.1, ERP 4.2%, %E 97.7%, Kd 4.8%, t 16%, %D 2.3%) are typed in at the displayed precision. Template WACC = **9.1739%** (reconciles with the PV tab's implied 9.1735%). Corrected WACC = **8.7587%** with the template's typed weights, or **8.7597%** with market-value weights (the engine's headline; see "Engine decision" below).
 
 **Inputs (single values, no time series):**
 | Input | Value | Source (per sheet) |
@@ -403,7 +403,11 @@ The template's WACC is **~0.4pp too high**, which **understates** the valuation.
 - Weights use **market** equity value and **book** debt, which is standard.
 - Beta from Yahoo is a single raw regression beta. Some banks use an adjusted or industry beta instead.
 
-**Engine decision (pending):** use correct CAPM (recommended), with the template's version documented as a known deviation. Test fixtures up to UFCF match the template. WACC and valuation tests use hand-calculated correct values.
+**Engine decision (decided):**
+- **Correct CAPM** (`Ke = Rf + β × ERP`), deviation #1. The template's formula is not implemented; "template mode" passes the template's 9.1739% WACC directly to the DCF.
+- **Weights from market values**, not typed percentages (deviation #9): `%E = E / (E + D)`, `%D = D / (E + D)`, with E = $3.88T market cap and D = $90,510M total debt (the same debt figure as the Conclusion tab's equity bridge). Weights 97.72% / 2.28% → **corrected WACC = 8.7597%** (headline test value). With the template's rounded 97.7% / 2.3%, the same formula gives **8.7587%** (kept as one test). The 0.001pp gap moves the implied price by about $0.04, so it stays ≈ $211.3.
+- The WACC tax rate is its own input (16%), not the projection's year-by-year tax row.
+- WACC > terminal growth is validated in the DCF step, which knows g.
 
 ---
 
@@ -549,10 +553,11 @@ A constant +0.7% gap across every cell suggests the table was **pasted as values
 | 6 | Valuation date implicit | Explicit input; end-of-year default, mid-year toggle | Correctness |
 | 7 | R&D % and SG&A % of OpEx typed separately | R&D % is the only input; SG&A = OpEx − R&D | One input, split always sums to OpEx (template rows sum to 100%, so results are equivalent) |
 | 8 | SBC always added back | `include_sbc_addback` toggle, **default True** (= template). False drops SBC from UFCF, treating it as a cash cost | SBC add-back is debatable (§6). Default reproduces the template exactly |
+| 9 | WACC weights typed as rounded % (97.7 / 2.3) | Calculated from market cap and debt ($3.88T, $90,510M) | Weights stay consistent with the market inputs; corrected WACC 8.7597% (8.7587% with the template's weights) |
 
 Everything else (revenue build, margins, NOPAT, D&A, SBC add-back, WC as % of Δrevenue added as cash inflow, capex, end-of-year discounting, Gordon TV at 3%, EV → equity bridge) follows the template exactly.
 
-**Test fixtures:** match the template exactly through UFCF (within rounding), then use hand-calculated corrected values for WACC (8.76%), EV (~3,060,621) and implied price (~$211.3). Also keep a "template mode" test: with the template's WACC of 9.17%, the engine should reproduce $196.8.
+**Test fixtures:** match the template exactly through UFCF (within rounding), then use hand-calculated corrected values for WACC (8.7597% with market-value weights; 8.7587% with the template's rounded weights), EV (~3,060,621) and implied price (~$211.3). Also keep a "template mode" test: with the template's WACC of 9.17%, the engine should reproduce $196.8.
 
 ---
 

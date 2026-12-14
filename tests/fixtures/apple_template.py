@@ -1,6 +1,6 @@
 """Apple inputs and check values, transcribed from docs/methodology.md.
 
-Sections: revenue (§1–3), costs & NOPAT (§3–5), cash flow (§6–9). Later modules append their own.
+Sections: revenue (§1–3), costs & NOPAT (§3–5), cash flow (§6–9), WACC (§10). Later modules append their own.
 Units: $M. Rates as decimals (0.07 = 7%).
 """
 
@@ -8,6 +8,7 @@ from engine.cash_flow import CashFlowAssumptions
 from engine.operating import OperatingAssumptions
 from engine.revenue import Segment
 from engine.scenarios import Scenario, ScenarioRow
+from engine.wacc import WaccInputs
 
 # --- Tolerances (CLAUDE.md "Testing") ---------------------------------------
 TOLERANCE_MILLIONS = 1  # ±$1M on $M values (template displays whole $M)
@@ -265,3 +266,41 @@ EXPECTED_UFCF = (
     199_806, 210_915, 221_399, 231_379, 241_577,
 )
 EXPECTED_UFCF_GROWTH = (0.405, 0.082, 0.081, 0.077, 0.073, 0.061, 0.056, 0.050, 0.045, 0.044)
+
+
+# =============================================================================
+# WACC (methodology.md §10)
+# =============================================================================
+RISK_FREE_RATE = 0.0425  # exact cell value (template displays 4.3%)
+EQUITY_RISK_PREMIUM = 0.042  # Damodaran
+BETA = 1.1  # levered, Yahoo Finance
+PRE_TAX_COST_OF_DEBT = 0.048  # coupon on outstanding bonds (YTM would be more correct)
+WACC_TAX_RATE = 0.16  # historical effective rate
+MARKET_CAP = 3_880_000  # $3.88T, $M
+TOTAL_DEBT = 90_510  # $M, same figure as the Conclusion tab's equity bridge
+
+# The template typed rounded weights; used only to confirm its 8.7587%.
+TEMPLATE_EQUITY_WEIGHT = 0.977
+TEMPLATE_DEBT_WEIGHT = 0.023
+
+
+def apple_wacc_inputs(equity_value: float = MARKET_CAP, debt_value: float = TOTAL_DEBT) -> WaccInputs:
+    """Apple's WACC inputs; market values by default."""
+    return WaccInputs(
+        risk_free_rate=RISK_FREE_RATE,
+        equity_risk_premium=EQUITY_RISK_PREMIUM,
+        beta=BETA,
+        pre_tax_cost_of_debt=PRE_TAX_COST_OF_DEBT,
+        tax_rate=WACC_TAX_RATE,
+        equity_value=equity_value,
+        debt_value=debt_value,
+    )
+
+
+# --- Check values (§10) ---------------------------------------------------------
+EXPECTED_COST_OF_EQUITY = 0.0887  # 4.25% + 1.1 × 4.2%
+EXPECTED_AFTER_TAX_COST_OF_DEBT = 0.04032  # 4.8% × (1 − 16%)
+EXPECTED_WACC = 0.087597  # corrected CAPM, market-value weights (headline)
+EXPECTED_WACC_TEMPLATE_WEIGHTS = 0.087587  # corrected CAPM, template's 97.7% / 2.3%
+TEMPLATE_WACC = 0.091739  # template's (Rf + ERP) × β; for dcf.py template-mode test
+WACC_TOLERANCE = 0.000001  # ±0.0001pp: check values are given to 4 dp of a percent
