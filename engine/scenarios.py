@@ -11,6 +11,7 @@ absolute `$I` column reference). Scenarios are chosen per line item, not globall
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
@@ -58,6 +59,11 @@ def pick_scenario(
         )
     if lengths == {0}:
         raise ValueError("Scenario rows must not be empty")
+    # All three rows, not just the selected one: a blank (NaN) cell in an unselected
+    # case would otherwise surface only when someone switches to it.
+    for name, row in (("Upside", upside), ("Base", base), ("Downside", downside)):
+        if any(not math.isfinite(float(x)) for x in row):
+            raise ValueError(f"{name} row must contain only finite numbers (no blanks, NaN or inf)")
 
     rows = {Scenario.UPSIDE: upside, Scenario.BASE: base, Scenario.DOWNSIDE: downside}
     return tuple(float(x) for x in rows[scenario])

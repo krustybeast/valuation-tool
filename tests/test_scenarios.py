@@ -60,3 +60,14 @@ def test_scenario_row_stores_tuples():
 def test_scenario_row_validates_on_construction(kwargs):
     with pytest.raises(ValueError):
         ScenarioRow(**kwargs)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("case", ["upside", "base", "downside"])
+def test_rejects_non_finite_values_in_any_row(case, bad):
+    rows = dict(upside=(0.05, 0.04), base=(0.03, 0.03), downside=(0.01, 0.01))
+    rows[case] = (rows[case][0], bad)
+    with pytest.raises(ValueError, match="finite"):
+        pick_scenario(**rows, selected=2)
+    with pytest.raises(ValueError, match="finite"):
+        ScenarioRow(**rows, selected=2)
