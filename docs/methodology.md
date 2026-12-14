@@ -359,6 +359,8 @@ Growth: 40.5% / 8.2% / 8.1% / 7.7% / 7.3% / 6.1% / 5.6% / 5.0% / 4.5% / 4.4%
 
 **⚠️ Interview flag: the 40.5% jump in 2026.** UFCF goes from 99bn to 139bn in one year. About 28bn of the 40bn jump is working capital swinging from a **25bn outflow** in FY25 to a **2.6bn inflow** in 2026. Historically WC has been a net *use* of cash (−31.6bn cumulative over FY21–25), yet the projection assumes it's a source every year. This assumption flatters the valuation and is the first thing a sharp interviewer would challenge. A more conservative choice would be 0% (WC-neutral) or a small negative %.
 
+**Engine options:** `include_sbc_addback` (default True, matching the template) removes the SBC term from UFCF when False. SBC is still projected and displayed. The WC % input may be any finite number, including negative (growth consumes cash, the conservative case above).
+
 **Sanity check:** since Capex = SBC each year, projected UFCF ≈ NOPAT + D&A + ΔWC (e.g. 2026: 124,139 + 12,568 + 2,615 = 139,322).
 
 ---
@@ -546,6 +548,7 @@ A constant +0.7% gap across every cell suggests the table was **pasted as values
 | 5 | Sensitivity table stored as values | Recalculated live | Consistency |
 | 6 | Valuation date implicit | Explicit input; end-of-year default, mid-year toggle | Correctness |
 | 7 | R&D % and SG&A % of OpEx typed separately | R&D % is the only input; SG&A = OpEx − R&D | One input, split always sums to OpEx (template rows sum to 100%, so results are equivalent) |
+| 8 | SBC always added back | `include_sbc_addback` toggle, **default True** (= template). False drops SBC from UFCF, treating it as a cash cost | SBC add-back is debatable (§6). Default reproduces the template exactly |
 
 Everything else (revenue build, margins, NOPAT, D&A, SBC add-back, WC as % of Δrevenue added as cash inflow, capex, end-of-year discounting, Gordon TV at 3%, EV → equity bridge) follows the template exactly.
 

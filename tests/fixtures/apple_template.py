@@ -1,9 +1,10 @@
 """Apple inputs and check values, transcribed from docs/methodology.md.
 
-Sections: revenue (§1–3), costs & NOPAT (§3–5). Later modules append their own.
+Sections: revenue (§1–3), costs & NOPAT (§3–5), cash flow (§6–9). Later modules append their own.
 Units: $M. Rates as decimals (0.07 = 7%).
 """
 
+from engine.cash_flow import CashFlowAssumptions
 from engine.operating import OperatingAssumptions
 from engine.revenue import Segment
 from engine.scenarios import Scenario, ScenarioRow
@@ -201,3 +202,66 @@ EXPECTED_NOPAT = (
     179_160, 189_222, 198_697, 207_717, 216_815,
 )
 EXPECTED_2026_OPEX = 66_313  # §4 reconciliation: GP 214,098 − OI 147,785 (rounded)
+
+
+# =============================================================================
+# Cash flow (methodology.md §3 other assumptions, §6 D&A/SBC, §7 WC, §8 CapEx, §9 UFCF)
+# =============================================================================
+DA_PCT = _pct(*(2.8,) * 10)  # % of total revenue
+SBC_PCT = _pct(*(3.0,) * 10)  # % of total revenue
+WC_PCT = _pct(*(8.0,) * 10)  # % of CHANGE in revenue; + = cash inflow (added in UFCF)
+CAPEX_PCT = _pct(*(3.0,) * 10)  # % of total revenue
+
+
+def apple_cash_flow_assumptions(wc_pct: tuple[float, ...] | None = None) -> CashFlowAssumptions:
+    """Build Apple's cash flow assumptions; optionally override the WC % row."""
+    return CashFlowAssumptions(
+        da_pct_of_revenue=DA_PCT,
+        sbc_pct_of_revenue=SBC_PCT,
+        wc_pct_of_revenue_change=wc_pct if wc_pct is not None else WC_PCT,
+        capex_pct_of_revenue=CAPEX_PCT,
+    )
+
+
+# --- Historical inputs, FY21–FY25 (§6–§8) -------------------------------------
+HISTORICAL_DA = (11_284, 11_104, 11_519, 11_445, 11_698)
+HISTORICAL_SBC = (7_906, 9_038, 10_833, 11_688, 12_863)
+HISTORICAL_CAPEX = (11_085, 10_708, 10_959, 9_447, 12_715)  # positive; subtracted
+# Cash flow statement signs: negative = cash outflow (WC investment).
+HISTORICAL_WC_COMPONENTS = {
+    "Accounts receivable": (-10_125, -1_823, -1_688, -3_788, -6_682),
+    "Vendor non-trade receivables": (-3_903, -7_520, 1_271, -1_356, -347),
+    "Inventories": (-2_642, 1_484, -1_618, -1_046, 1_400),
+    "Other assets": (-8_042, -6_499, -5_684, -11_731, -9_197),
+    "Accounts payable": (12_326, 9_448, -1_889, 6_020, 902),
+    "Other liabilities": (7_475, 6_110, 3_031, 15_552, -11_076),
+}
+
+# --- Check values: historical (§6–§9) -----------------------------------------
+EXPECTED_HISTORICAL_DA_PCT = (0.031, 0.028, 0.030, 0.029, 0.028)
+EXPECTED_HISTORICAL_SBC_PCT = (0.022, 0.023, 0.028, 0.030, 0.031)
+EXPECTED_HISTORICAL_CAPEX_PCT = (0.030, 0.027, 0.029, 0.024, 0.031)
+EXPECTED_HISTORICAL_CASH_FROM_WC = (-4_911, 1_200, -6_577, 3_651, -25_000)
+EXPECTED_HISTORICAL_WC_PCT = (None, 0.042, 0.596, 0.471, -0.995)
+EXPECTED_HISTORICAL_UFCF = (97_616, 110_771, 102_376, 110_804, 99_177)
+EXPECTED_HISTORICAL_UFCF_GROWTH = (None, 0.135, -0.076, 0.082, -0.105)
+
+# --- Check values: projected 2026–2035 (§6–§9) --------------------------------
+EXPECTED_DA = (
+    12_568, 13_518, 14_503, 15_520, 16_571,
+    17_628, 18_682, 19_724, 20_745, 21_787,
+)
+EXPECTED_SBC = (
+    13_465, 14_484, 15_538, 16_629, 17_755,
+    18_887, 20_016, 21_133, 22_227, 23_343,
+)
+EXPECTED_CASH_FROM_WC = (
+    2_615, 2_715, 2_813, 2_908, 3_002,
+    3_019, 3_011, 2_978, 2_917, 2_976,
+)
+EXPECTED_CAPEX = EXPECTED_SBC  # §8: capex % = SBC % = 3.0% every year
+EXPECTED_UFCF = (
+    139_321, 150_734, 162_898, 175_410, 188_247,
+    199_806, 210_915, 221_399, 231_379, 241_577,
+)
+EXPECTED_UFCF_GROWTH = (0.405, 0.082, 0.081, 0.077, 0.073, 0.061, 0.056, 0.050, 0.045, 0.044)
