@@ -144,7 +144,7 @@ Rates by year (2026 → 2035), in %:
 
 **Patterns:** GM Upside +0.5pp/yr, Downside −0.3pp/yr. OM Upside +0.4pp/yr, Downside −0.2pp/yr, Base flattens at 34.2% from 2032. All three cases share the same 2026 starting point. R&D + SG&A = 100% of OpEx.
 
-**Testing tolerance:** because some template inputs have hidden decimals, test fixtures compare against the template's outputs **within a tolerance** (e.g. revenue exact; margins/costs within 0.1%; implied share price within ~1%), not to the cent. To get exact matching later, capture the full-precision values for the *selected* rows only (Base OM I45–R45, R&D I49–R49).
+**Testing tolerance (decided: use the 1-dp inputs above, widen tolerances):** because some template inputs have hidden decimals, test fixtures compare against the template's outputs **within a tolerance**, not to the cent. Measured gaps with 1-dp inputs: gross profit and COGS exact (±$1M); operating income, taxes and NOPAT up to 0.116% → tested at **0.15%**; R&D and SG&A up to 0.32% → tested at **0.35%** (OpEx is a small difference of two large numbers, so OM rounding is amplified). Implied share price within ~1%. To get exact matching later, capture the full-precision values for the *selected* rows only (Base OM I45–R45, R&D I49–R49).
 
 **Likely mechanics (to confirm in 4. Costs):**
 - Gross margin and operating margin are each picked by scenario (same nested-IF pattern as revenue)
@@ -545,6 +545,7 @@ A constant +0.7% gap across every cell suggests the table was **pasted as values
 | 4 | Duplicated / recalculated inputs across tabs | Single source of truth | Integrity |
 | 5 | Sensitivity table stored as values | Recalculated live | Consistency |
 | 6 | Valuation date implicit | Explicit input; end-of-year default, mid-year toggle | Correctness |
+| 7 | R&D % and SG&A % of OpEx typed separately | R&D % is the only input; SG&A = OpEx − R&D | One input, split always sums to OpEx (template rows sum to 100%, so results are equivalent) |
 
 Everything else (revenue build, margins, NOPAT, D&A, SBC add-back, WC as % of Δrevenue added as cash inflow, capex, end-of-year discounting, Gordon TV at 3%, EV → equity bridge) follows the template exactly.
 
@@ -563,7 +564,7 @@ Everything else (revenue build, margins, NOPAT, D&A, SBC add-back, WC as % of Δ
 - [ ] Revenue (H) formulas (growth, total), still 🟡. Low priority, the numbers reconcile.
 - [x] Margin rows are typed in (GM at 1 dp; OM and SG&A/R&D with hidden decimals)
 - [x] SG&A % is typed in, not a formula
-- [ ] (Optional) Full-precision values for Base OM and R&D rows, for exact test matching
+- [ ] (Optional, deferred) Full-precision values for Base OM and R&D rows, for exact test matching. Decided to use 1-dp inputs with widened tolerances instead (see §3 "Testing tolerance").
 - [x] NOPAT tab rows 20–27: recalculated locally (same formulas), not linked to Costs
 - [x] D&A and SBC are % of total net sales
 - [x] Capex is % of total net sales
