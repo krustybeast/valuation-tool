@@ -622,6 +622,31 @@ yfinance is unofficial and unreliable, so every field carries its source and, wh
 - **Risk-free rate:** the 10-year US Treasury yield (`^TNX`, quoted in percent, ÷ 100). Kept if in (0%, 15%]; otherwise **4.25%** (the Apple template's Rf) with a warning.
 - **Shares and market cap from Yahoo are reference only.** The bridge uses EDGAR's diluted shares, and the WACC's equity value will be price × those same shares (step 4), so the WACC weights and the implied price use one share count. Yahoo's share count is the same cover-page figure as EDGAR's (Apple 14,532.2m), a useful cross-check.
 
+
+### Default assumptions (`engine/defaults.py`)
+Live tickers start from rules applied to their reported history; every default stays editable and the app shows its source. The Apple example keeps the template's own assumptions (including its β of 1.1 and g of 3%).
+
+| Line | Default | Why |
+|---|---|---|
+| Revenue | One segment, "Total revenue" | EDGAR has no segment data |
+| Revenue growth | Base starts at the historical CAGR (5 years of data = 4 years of growth) and fades linearly to terminal growth in year 10. Upside / downside = base ± 2pp in year 1, converging to base by year 10. A CAGR outside [−10%, 25%] is clamped, with a warning | Growth must have converged when the Gordon formula takes over. CAGR is less distorted by one bad year than an average of yearly rates |
+| Gross margin, operating margin | Base = 3-year average, flat. Cases equal in year 1, then upside / downside drift ±0.25pp a year (the template's shape). Operating margin is kept ≤ gross margin in every case | Recent years are the best guide to the run-rate |
+| Tax rate | **Median** effective rate (taxes ÷ EBIT) over years with EBIT > 0, clamped to [10%, 30%]; 21% statutory if EBIT ≤ 0 in every year. The same rate is used in the WACC | The median ignores one-offs (Apple FY24's 24.1%) |
+| R&D % of OpEx | Last year's share | Display split only |
+| D&A, SBC | 3-year average % of revenue, flat | Same approach as the template |
+| Capex | Starts at the 3-year average % of revenue and **fades linearly to D&A %** by year 10 (up or down) | The terminal year is grown forever, so it must be a steady state: capex ≈ D&A, the asset base just maintained. Holding an investment peak flat understates value (Microsoft: 25.3% capex vs 10.0% D&A, implied $292 flat vs $426 faded). Deviates from the template's flat capex, which this rule doesn't apply to (Apple example keeps 3.0% flat) |
+| Working capital | **0%** of the change in revenue; the window's aggregate ratio is shown beside it | Ratios swing wildly (Apple: 4% → 60% → 47% → −100%), so an average is noise |
+| Beta | **Blume-adjusted:** 0.67 × Yahoo's raw beta + 0.33, with the raw beta shown next to it | Betas regress toward 1 over time; this is Bloomberg's "adjusted beta", the banker standard. Coca-Cola's raw 0.26 becomes 0.51 |
+| Risk-free rate | 10-year Treasury yield (`^TNX`) | See "Market data" |
+| Equity risk premium | 4.2% (Damodaran, as in the template) | Not pullable; update yearly |
+| Pre-tax cost of debt | Interest expense ÷ average debt (last two fiscal year ends), kept if within Rf + [0%, 6%]; otherwise Rf + 1.5%, with a warning | No free source of bond yields. Outside the band the ratio reflects old coupons or capitalised interest, not today's cost of borrowing |
+| Market cap (WACC equity value) | Price × the bridge's diluted shares | The WACC weights and the implied price use one share count |
+| Debt, cash, shares | The balance sheet and share count above; one debt figure for the WACC and the bridge | §10, §13 |
+| Terminal growth | 2.5% | Below Rf, inside long-run nominal GDP growth |
+| Valuation date | **Today** (Apple example: FY25 year end), kept inside [last FY end, FY1 end). If today is past FY1 end (that 10-K isn't in EDGAR yet), the day before FY1 end, with a warning | Today's price and market cap pair with today's date; the stub period handles the part-year (deviation #6) |
+
+A current price is required to build the defaults (the bridge and the WACC's equity value need it): if Yahoo has none, the app asks for it.
+
 ---
 
 ## Summary: engine deviations from the template
@@ -632,7 +657,7 @@ yfinance is unofficial and unreliable, so every field carries its source and, wh
 | 3 | Scenario selector: anything ≠ 1, 2 → Downside | Validate ∈ {1, 2, 3} | Avoid silent errors |
 | 4 | Duplicated / recalculated inputs across tabs | Single source of truth | Integrity |
 | 5 | Sensitivity table stored as values, on fixed absolute axes (WACC 7–11%, g −0.5–4.5%, 0.5% steps) | Recalculated live; axes centred on the base case (default 9 × 9: WACC ±2% in 0.5% steps, g ±1% in 0.25% steps, steps adjustable) | Consistency: the centre cell always equals the headline price |
-| 6 | Valuation date implicit | Explicit input (defaults to last FY end) with stub period; end-of-year default, mid-year toggle (Gordon TV at N − 0.5 when on) | Correctness |
+| 6 | Valuation date implicit | Explicit input (defaults to last FY end for the Apple example, today for live tickers) with stub period; end-of-year default, mid-year toggle (Gordon TV at N − 0.5 when on) | Correctness |
 | 7 | R&D % and SG&A % of OpEx typed separately | R&D % is the only input; SG&A = OpEx − R&D | One input, split always sums to OpEx (template rows sum to 100%, so results are equivalent) |
 | 8 | SBC always added back | `include_sbc_addback` toggle, **default True** (= template). False drops SBC from UFCF, treating it as a cash cost | SBC add-back is debatable (§6). Default reproduces the template exactly |
 | 9 | WACC weights typed as rounded % (97.7 / 2.3) | Calculated from market cap and debt ($3.88T, $90,510M) | Weights stay consistent with the market inputs; corrected WACC 8.7597% (8.7587% with the template's weights) |
