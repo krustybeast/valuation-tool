@@ -131,3 +131,51 @@ def test_sbc_label_follows_toggle(model):
     assert any(line.label == "(+) SBC" for line in app.cash_flow_lines(inputs, result))
     off = replace(inputs, include_sbc_addback=False)
     assert any(line.label == "SBC (not added back)" for line in app.cash_flow_lines(off, run_model(off)))
+
+
+# --- Sensitivity grid ----------------------------------------------------------------
+
+def test_sensitivity_centre_cell_equals_headline():
+    at = _run()
+    grid = at.table[0].value
+    assert grid.shape == (9, 9)
+    centre = grid.iat[4, 4]
+    assert f"${centre:,.2f}" == next(m for m in at.metric if m.label == "Implied share price").value
+
+
+def test_sensitivity_steps_from_sidebar():
+    at = _run(n=lambda a: a.number_input(key="wacc_n").set_value(2))
+    assert at.table[0].value.shape == (5, 9)
+
+
+def test_sensitivity_frames_mark_base_cell_and_undefined_cells(model):
+    import app
+
+    inputs, result = model
+    prices, css = app.sensitivity_frames(result)
+    grid = result.sensitivity
+    assert prices.iat[grid.base_row, grid.base_col] == result.dcf.implied_price
+    assert "outline" in css.iat[grid.base_row, grid.base_col]
+    assert sum("outline" in c for c in css.to_numpy().ravel()) == 1
+
+
+def test_upside_color_scale():
+    import app
+
+    assert app.upside_color(None) == ""
+    assert "#efefef" in app.upside_color(0.0)  # neutral at the current price
+    assert "#257de0" in app.upside_color(app.SENSITIVITY_COLOR_CLIP)  # saturated blue
+    assert "#257de0" in app.upside_color(2.0)  # clipped
+    assert "#ec4647" in app.upside_color(-app.SENSITIVITY_COLOR_CLIP)  # saturated red
+
+
+def test_sensitivity_undefined_cells_are_blank_and_uncoloured():
+    import app
+    from engine.model import run_model
+
+    # 2% WACC steps: the bottom rows (0.76%, 2.76%) fall to or below g, where TV is undefined.
+    result = run_model(apple.apple_model_inputs(wacc_step=0.02))
+    prices, css = app.sensitivity_frames(result)
+    undefined = prices.isna()
+    assert undefined.to_numpy().any()
+    assert all(c == "" for c in css.to_numpy()[undefined.to_numpy()])

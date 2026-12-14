@@ -658,6 +658,74 @@ def render_bridge(inputs: ModelInputs, result: ModelResult) -> None:
         st.caption("Equity = EV + cash − debt. Implied price = equity ÷ diluted shares.")
 
 
+# --- Sensitivity grid ----------------------------------------------------------------
+# Diverging scale keyed on the engine's upside (implied / current − 1), so the neutral
+# midpoint is exactly the current share price. Blue ↔ red rather than green ↔ red:
+# red/green is the pair colour-blind readers most often confuse.
+SENSITIVITY_UPSIDE_COLOR = (0x25, 0x7D, 0xE0)  # blue pole: implied price above current
+SENSITIVITY_DOWNSIDE_COLOR = (0xEC, 0x46, 0x47)  # red pole: implied price below current
+SENSITIVITY_NEUTRAL_COLOR = (0xEF, 0xEF, 0xEF)  # grey midpoint: implied = current
+SENSITIVITY_TEXT_COLOR = "#191919"  # dark text on every tinted cell, in light and dark themes
+# Colour saturates at ±50% upside, so the cells near the current price still differ visibly.
+SENSITIVITY_COLOR_CLIP = 0.5
+BASE_CELL_STYLE = "font-weight: bold; outline: 2px solid #191919; outline-offset: -2px"
+
+
+def upside_color(upside: float | None) -> str:
+    """Cell background for an upside: grey at 0, blending to blue (+) or red (−) at ±clip."""
+    if upside is None or math.isnan(upside):
+        return ""
+    t = min(abs(upside) / SENSITIVITY_COLOR_CLIP, 1.0)
+    pole = SENSITIVITY_UPSIDE_COLOR if upside > 0 else SENSITIVITY_DOWNSIDE_COLOR
+    rgb = (round(n + (p - n) * t) for n, p in zip(SENSITIVITY_NEUTRAL_COLOR, pole))
+    return "background-color: #{:02x}{:02x}{:02x}; color: {}".format(*rgb, SENSITIVITY_TEXT_COLOR)
+
+
+def _axis_labels(values: Sequence[float]) -> list[str]:
+    """Percent labels; extra decimals only if 2 dp would make two labels identical."""
+    for decimals in (2, 4, 6):
+        labels = [f"{v:.{decimals}%}" for v in values]
+        if len(set(labels)) == len(labels):
+            return labels
+    return [repr(v) for v in values]
+
+
+def sensitivity_frames(result: ModelResult) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """(prices, css) for the grid; rows = WACC, columns = terminal growth."""
+    grid = result.sensitivity
+    rows, cols = _axis_labels(grid.wacc_values), _axis_labels(grid.growth_values)
+    prices = pd.DataFrame(
+        [[math.nan if p is None else p for p in row] for row in grid.implied_prices],
+        index=rows,
+        columns=cols,
+        dtype=float,
+    )
+    css = pd.DataFrame(
+        [[upside_color(u) for u in row] for row in grid.upsides], index=rows, columns=cols
+    )
+    if grid.base_row is not None and grid.base_col is not None:
+        base = css.iat[grid.base_row, grid.base_col]
+        css.iat[grid.base_row, grid.base_col] = f"{base}; {BASE_CELL_STYLE}".lstrip("; ")
+    prices.index.name = "WACC ↓  g →"
+    return prices, css
+
+
+def render_sensitivity(inputs: ModelInputs, result: ModelResult) -> None:
+    st.subheader("Sensitivity: implied share price ($) by WACC and terminal growth")
+    prices, css = sensitivity_frames(result)
+    styler = prices.style.apply(lambda _: css, axis=None).format(
+        lambda v: f"{v:,.2f}", na_rep="n/a"
+    )
+    st.table(styler)
+    st.caption(
+        f"Each cell is a full DCF run with only WACC and g changed. "
+        f"Blue = above the current ${inputs.bridge.current_price:,.2f}, red = below; "
+        f"colour saturates at ±{SENSITIVITY_COLOR_CLIP:.0%}. Outlined cell = base case "
+        "(equals the headline price). n/a = WACC ≤ g, where Gordon growth is undefined. "
+        "Step sizes are in the sidebar under Options."
+    )
+
+
 def main() -> None:
     st.set_page_config(page_title=f"{TICKER} DCF", layout="wide")
     raw, wacc_box = sidebar()
@@ -680,6 +748,8 @@ def main() -> None:
     render_headline(result, raw)
     st.divider()
     render_bridge(inputs, result)
+    st.divider()
+    render_sensitivity(inputs, result)
     st.divider()
     render_projections(inputs, result)
 
