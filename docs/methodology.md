@@ -614,6 +614,14 @@ Any US ticker loads from SEC EDGAR (`data/edgar.py`; market data and default ass
 - **Debt** = long-term debt (current + non-current) + commercial paper + other short-term borrowings. Operating leases are excluded (EBIT already bears the lease cost); finance leases are included only where a company tags them together with debt. If the current/non-current split isn't reported, total long-term debt is used. If neither commercial paper nor short-term borrowings is reported, a "loans & notes payable" total (which includes commercial paper) is used instead, so commercial paper is never counted twice.
 - **Diluted shares** = latest cover-page share count (all classes in that filing summed) + dilution from the latest fiscal year (diluted − basic weighted average, floored at 0). If no cover-page count is available (common with several share classes, e.g. Alphabet), the diluted weighted average is used, with a warning.
 
+
+### Market data (`data/market.py`, Yahoo Finance via yfinance)
+yfinance is unofficial and unreliable, so every field carries its source and, when missing or replaced, a warning. Nothing fails the page. Each Yahoo call has a 10-second timeout; complete results are cached for 15 minutes (results with any warning are not cached, so they are retried).
+- **Current price:** Yahoo's last price, in USD. **No fallback:** if it's missing, the field stays empty and must be typed in (a made-up price would silently set the upside).
+- **Beta:** Yahoo's raw 5-year monthly beta vs the S&P 500 (not Bloomberg's adjusted beta). Kept if 0 < β ≤ 5; otherwise, or if missing, **β = 1.0** (the market's beta) with a warning. A β ≤ 0 would put the cost of equity at or below Rf.
+- **Risk-free rate:** the 10-year US Treasury yield (`^TNX`, quoted in percent, ÷ 100). Kept if in (0%, 15%]; otherwise **4.25%** (the Apple template's Rf) with a warning.
+- **Shares and market cap from Yahoo are reference only.** The bridge uses EDGAR's diluted shares, and the WACC's equity value will be price × those same shares (step 4), so the WACC weights and the implied price use one share count. Yahoo's share count is the same cover-page figure as EDGAR's (Apple 14,532.2m), a useful cross-check.
+
 ---
 
 ## Summary: engine deviations from the template

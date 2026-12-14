@@ -562,3 +562,12 @@ def test_load_edgar_end_to_end_with_recorded_responses():
         edgar.SUBMISSIONS_URL.format(cik=KO_CIK),
         edgar.COMPANYFACTS_URL.format(cik=KO_CIK),
     ]
+
+
+# --- Live (opt-in: pytest --live; needs SEC_USER_AGENT in .env) -------------------------------
+@pytest.mark.live
+def test_live_sec_apple(tmp_path):
+    data = edgar.load_edgar("AAPL", EdgarClient(cache_dir=tmp_path))
+    assert data.cik == APPLE_CIK
+    assert len(data.history.fiscal_years) == edgar.N_HISTORICAL_YEARS
+    assert data.balance_sheet.cash > 0 and data.shares.diluted_shares > 0
