@@ -10,10 +10,13 @@ Run with:  .venv/bin/streamlit run app.py
 
 from __future__ import annotations
 
+import math
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 
 from data import apple_example as apple
@@ -392,6 +395,269 @@ def render_headline(result: ModelResult, raw: RawInputs) -> None:
     )
 
 
+# --- Tables: historical (A) next to projected (E); blue = input ----------------------
+INPUT_COLOR = "#2370cd"  # blue = input (template convention); readable on light and dark themes
+TOTAL_BACKGROUND = "rgba(128, 128, 128, 0.15)"  # subtle tint for total rows, works on both themes
+HIST_COLUMNS = [f"{y}A" for y in apple.HISTORICAL_YEARS]  # A = actual (reported)
+PROJ_COLUMNS = [f"{y}E" for y in apple.PROJECTION_YEARS]  # E = estimate (projected)
+ROW_HEIGHT_PX = 35  # st.dataframe row height, used to show every row without scrolling
+CHART_HEIGHT_PX = 380
+INCREASE_COLOR = "#257de0"  # diverging blue: adds to value
+DECREASE_COLOR = "#ec4647"  # diverging red: subtracts from value
+TOTAL_COLOR = "#666666"  # neutral grey for subtotals
+
+
+def _money(v: float) -> str:
+    """$M with banker's parentheses for negatives."""
+    return f"({-v:,.0f})" if v < 0 else f"{v:,.0f}"
+
+
+def _rate(v: float) -> str:
+    return f"({-v:.1%})" if v < 0 else f"{v:.1%}"
+
+
+FORMATTERS = {
+    "money": _money,
+    "pct": _rate,
+    "period": lambda v: f"{v:.2f}",
+    "factor": lambda v: f"{v:.4f}",
+}
+
+
+@dataclass(frozen=True)
+class Line:
+    """One table row. None for a period = blank cells (e.g. no projection of a component)."""
+
+    label: str
+    historical: Sequence[float | None] | None
+    projected: Sequence[float | None] | None
+    fmt: str = "money"
+    historical_is_input: bool = False
+    projected_is_input: bool = False
+    total: bool = False
+
+
+def _cells(values: Sequence[float | None] | None, n: int) -> list[float]:
+    if values is None:
+        return [math.nan] * n
+    return [math.nan if v is None else float(v) for v in values]
+
+
+def _table(lines: list[Line], with_historical: bool = True) -> None:
+    """Render lines as a styled dataframe: blue input cells, tinted total rows."""
+    labels = [line.label for line in lines]
+    assert len(set(labels)) == len(labels), f"duplicate row labels: {labels}"
+    columns = (HIST_COLUMNS if with_historical else []) + PROJ_COLUMNS
+    n_hist, n_proj = len(HIST_COLUMNS), len(PROJ_COLUMNS)
+
+    data, css = [], []
+    for line in lines:
+        hist = _cells(line.historical, n_hist) if with_historical else []
+        proj = _cells(line.projected, n_proj)
+        data.append(hist + proj)
+        flags = ([line.historical_is_input] * len(hist)) + ([line.projected_is_input] * n_proj)
+        row_css = []
+        for value, is_input in zip(hist + proj, flags):
+            style = []
+            if is_input and not math.isnan(value):
+                style.append(f"color: {INPUT_COLOR}")
+            if line.total:
+                style.append(f"background-color: {TOTAL_BACKGROUND}")
+            row_css.append("; ".join(style))
+        css.append(row_css)
+
+    frame = pd.DataFrame(data, index=labels, columns=columns)
+    css_frame = pd.DataFrame(css, index=labels, columns=columns)
+    styler = frame.style.apply(lambda _: css_frame, axis=None)
+    for line in lines:
+        styler = styler.format(
+            FORMATTERS[line.fmt], subset=pd.IndexSlice[[line.label], :], na_rep=""
+        )
+    st.dataframe(styler, width="stretch", height=ROW_HEIGHT_PX * (len(lines) + 1) + 3)
+
+
+def revenue_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
+    hist, proj = result.historical_revenue, result.revenue
+    lines = [
+        Line(s.name, s.historical, proj.segment_revenue[s.name], historical_is_input=True)
+        for s in inputs.segments
+    ]
+    lines.append(Line("Total net sales", hist.totals, proj.totals, total=True))
+    lines += [
+        Line(
+            f"{s.name} growth", hist.segment_growth[s.name], proj.segment_growth[s.name],
+            fmt="pct", projected_is_input=True,
+        )
+        for s in inputs.segments
+    ]
+    lines.append(Line("Total growth", hist.total_growth, proj.total_growth, fmt="pct"))
+    return lines
+
+
+def operating_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
+    h, hop, op = inputs.historicals, result.historical_operating, result.operating
+    return [
+        Line("Total net sales", result.historical_revenue.totals, result.revenue.totals),
+        Line("Gross margin", hop.gross_margin, op.gross_margin, fmt="pct", projected_is_input=True),
+        Line("Gross profit", hop.gross_profit, op.gross_profit, total=True),
+        Line("COGS", h.cogs, op.cogs, historical_is_input=True),
+        Line("R&D", h.rd, op.rd, historical_is_input=True),
+        Line("SG&A", h.sga, op.sga, historical_is_input=True),
+        Line("OpEx (GP − EBIT, a plug)", None, op.opex),
+        Line(
+            "R&D % of OpEx (display only)", None, inputs.operating.rd_share_of_opex,
+            fmt="pct", projected_is_input=True,
+        ),
+        Line("Operating income (EBIT)", hop.ebit, op.ebit, total=True),
+        Line("Operating margin", hop.operating_margin, op.operating_margin, fmt="pct", projected_is_input=True),
+        Line("Tax rate (on EBIT)", hop.tax_rate, op.tax_rate, fmt="pct", projected_is_input=True),
+        Line("Taxes (unlevered)", h.taxes, op.taxes, historical_is_input=True),
+        Line("NOPAT", hop.nopat, op.nopat, total=True),
+    ]
+
+
+def cash_flow_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
+    h, hcf, cf = inputs.historicals, result.historical_cash_flow, result.cash_flow
+    a = inputs.cash_flow
+    sbc_label = "(+) SBC" if inputs.include_sbc_addback else "SBC (not added back)"
+    lines = [
+        Line("NOPAT", result.historical_operating.nopat, result.operating.nopat),
+        Line("(+) D&A", h.da, cf.da, historical_is_input=True),
+        Line("D&A % of revenue", hcf.da_pct, a.da_pct_of_revenue, fmt="pct", projected_is_input=True),
+        Line(sbc_label, h.sbc, cf.sbc, historical_is_input=True),
+        Line("SBC % of revenue", hcf.sbc_pct, a.sbc_pct_of_revenue, fmt="pct", projected_is_input=True),
+    ]
+    lines += [
+        Line(f"WC: {name}", values, None, historical_is_input=True)
+        for name, values in h.working_capital_components.items()
+    ]
+    lines += [
+        Line("(+) Cash from working capital", hcf.cash_from_working_capital, cf.cash_from_working_capital),
+        Line(
+            "WC % of Δ revenue (+ = inflow)", hcf.wc_pct_of_revenue_change, a.wc_pct_of_revenue_change,
+            fmt="pct", projected_is_input=True,
+        ),
+        Line("(−) Capex", h.capex, cf.capex, historical_is_input=True),
+        Line("Capex % of revenue", hcf.capex_pct, a.capex_pct_of_revenue, fmt="pct", projected_is_input=True),
+        Line("Unlevered free cash flow", hcf.ufcf, cf.ufcf, total=True),
+        Line("UFCF growth", hcf.ufcf_growth, cf.ufcf_growth, fmt="pct"),
+    ]
+    return lines
+
+
+def discounting_lines(result: ModelResult) -> list[Line]:
+    d = result.dcf
+    return [
+        Line("Unlevered free cash flow", None, result.cash_flow.ufcf),
+        Line("UFCF in period (year 1 × stub)", None, d.ufcf_in_period),
+        Line("Discount period (years)", None, d.discount_periods, fmt="period"),
+        Line("Discount factor", None, d.discount_factors, fmt="factor"),
+        Line("PV of UFCF", None, d.pv_ufcf, total=True),
+    ]
+
+
+def render_projections(inputs: ModelInputs, result: ModelResult) -> None:
+    st.subheader("Projections")
+    st.caption(
+        f":blue[Blue] = input (reported figure or assumption); default colour = calculated. "
+        "A = actual, E = estimate. $M unless stated."
+    )
+    tabs = st.tabs(["Revenue", "Operating / NOPAT", "Cash flow / UFCF", "Discounting"])
+    with tabs[0]:
+        _table(revenue_lines(inputs, result))
+    with tabs[1]:
+        _table(operating_lines(inputs, result))
+        st.caption("EBIT is driven by the operating margin; OpEx is the plug and the R&D/SG&A split is display only.")
+    with tabs[2]:
+        _table(cash_flow_lines(inputs, result))
+        st.caption(
+            "Working capital uses cash-flow-statement signs: positive = cash inflow, added to UFCF. "
+            "Capex is shown positive and subtracted."
+        )
+    with tabs[3]:
+        _table(discounting_lines(result), with_historical=False)
+        st.caption(
+            f"Stub fraction {result.dcf.stub_fraction:.3f} "
+            f"({'mid-year' if inputs.mid_year_convention else 'end-of-year'} discounting). "
+            f"WACC used {result.wacc_used:.4%}."
+        )
+
+
+# --- EV → equity bridge -------------------------------------------------------------
+def render_bridge(inputs: ModelInputs, result: ModelResult) -> None:
+    d, b = result.dcf, inputs.bridge
+    st.subheader("Enterprise value → equity value")
+    left, right = st.columns([2, 3])
+
+    with left:
+        rows = [
+            (f"PV of UFCF ({PROJ_COLUMNS[0]}–{PROJ_COLUMNS[-1]})", _money(d.sum_pv_ufcf)),
+            ("PV of terminal value", _money(d.pv_terminal_value)),
+            ("Enterprise value", _money(d.enterprise_value)),
+            ("(+) Cash & equivalents", _money(b.cash)),
+            ("(−) Total debt", f"({b.debt:,.0f})"),
+            ("Equity value", _money(d.equity_value)),
+            ("÷ Diluted shares (m)", f"{b.diluted_shares:,.0f}"),
+            ("Implied share price ($)", f"{d.implied_price:,.2f}"),
+        ]
+        totals = {"Enterprise value", "Equity value", "Implied share price ($)"}
+        bridge = pd.DataFrame({"$M": [v for _, v in rows]}, index=[k for k, _ in rows])
+        styled = bridge.style.apply(
+            lambda col: [f"background-color: {TOTAL_BACKGROUND}" if i in totals else "" for i in col.index]
+        )
+        st.dataframe(styled, width="stretch", height=ROW_HEIGHT_PX * (len(rows) + 1) + 3)
+
+        multiple = "n/a" if d.implied_ev_ebitda is None else f"{d.implied_ev_ebitda:.1f}x"
+        terminal = [
+            ("Terminal growth (g)", f"{inputs.terminal_growth:.2%}"),
+            ("Terminal value (undiscounted)", _money(d.terminal_value)),
+            ("TV discount period (years)", f"{d.terminal_discount_period:.2f}"),
+            ("TV % of enterprise value", f"{d.tv_pct_of_ev:.1%}"),
+            (f"EBITDA {PROJ_COLUMNS[-1]} (EBIT + D&A)", _money(d.terminal_ebitda)),
+            ("Implied EV/EBITDA (TV / EBITDA)", multiple),
+        ]
+        st.dataframe(
+            pd.DataFrame({"Terminal value": [v for _, v in terminal]}, index=[k for k, _ in terminal]),
+            width="stretch",
+        )
+
+    with right:
+        steps = [
+            ("PV of UFCF", "relative", d.sum_pv_ufcf),
+            ("PV of TV", "relative", d.pv_terminal_value),
+            ("Enterprise value", "total", d.enterprise_value),
+            ("Cash", "relative", b.cash),
+            ("Debt", "relative", -b.debt),  # sign only sets the bar's direction
+            ("Equity value", "total", d.equity_value),
+        ]
+        labels = [_money(v) for _, _, v in steps]
+        fig = go.Figure(
+            go.Waterfall(
+                x=[s[0] for s in steps],
+                measure=[s[1] for s in steps],
+                # Plotly draws "total" bars as the running sum, which equals the engine's
+                # EV and equity; the labels and hover always show the engine values.
+                y=[v if m == "relative" else 0 for _, m, v in steps],
+                text=labels,
+                textposition="outside",
+                hovertemplate="%{x}: $%{text}M<extra></extra>",
+                increasing={"marker": {"color": INCREASE_COLOR}},
+                decreasing={"marker": {"color": DECREASE_COLOR}},
+                totals={"marker": {"color": TOTAL_COLOR}},
+                connector={"line": {"width": 1, "color": TOTAL_COLOR}},
+            )
+        )
+        fig.update_layout(
+            title="EV → equity bridge ($M)",
+            height=CHART_HEIGHT_PX,
+            showlegend=False,
+            margin={"t": 50, "b": 20, "l": 10, "r": 10},
+            yaxis={"tickformat": ",.0f", "rangemode": "tozero"},
+        )
+        st.plotly_chart(fig, width="stretch")
+        st.caption("Equity = EV + cash − debt. Implied price = equity ÷ diluted shares.")
+
+
 def main() -> None:
     st.set_page_config(page_title=f"{TICKER} DCF", layout="wide")
     raw, wacc_box = sidebar()
@@ -404,13 +670,19 @@ def main() -> None:
     )
 
     try:
-        result = run_model(build_model_inputs(raw))
+        inputs = build_model_inputs(raw)
+        result = run_model(inputs)
     except ValueError as err:
         st.error(f"Can't value the company with these inputs: {err}")
         st.stop()
 
     render_wacc_build(wacc_box, result)
     render_headline(result, raw)
+    st.divider()
+    render_bridge(inputs, result)
+    st.divider()
+    render_projections(inputs, result)
 
 
-main()
+if __name__ == "__main__":  # Streamlit runs the script as __main__; tests import it
+    main()

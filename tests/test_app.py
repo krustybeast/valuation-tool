@@ -67,3 +67,67 @@ def test_invalid_input_shows_error_not_crash():
     assert at.error
     assert "terminal growth" in at.error[0].value
     assert not any(m.label == "Implied share price" for m in at.metric)
+
+
+# --- Projection tables and bridge ----------------------------------------------------
+
+@pytest.fixture(scope="module")
+def model():
+    from engine.model import run_model
+
+    inputs = apple.apple_model_inputs()
+    return inputs, run_model(inputs)
+
+
+def _line(lines, label):
+    return next(line for line in lines if line.label == label)
+
+
+def test_tables_and_bridge_render():
+    at = _run()
+    labels = {tuple(df.value.index) for df in at.dataframe}
+    assert any("Unlevered free cash flow" in idx for idx in labels)
+    assert any("Equity value" in idx for idx in labels)
+    assert len(at.tabs) == 4
+
+
+def test_input_colouring_follows_template_convention(model):
+    import app
+
+    inputs, result = model
+    # Reported historicals are inputs; their projections are calculated.
+    iphone = _line(app.revenue_lines(inputs, result), "iPhone")
+    assert iphone.historical_is_input and not iphone.projected_is_input
+    # Assumption rates are inputs in the projection, calculated in history.
+    gm = _line(app.operating_lines(inputs, result), "Gross margin")
+    assert gm.projected_is_input and not gm.historical_is_input
+    # Totals and UFCF are always calculated.
+    for lines, label in (
+        (app.revenue_lines(inputs, result), "Total net sales"),
+        (app.operating_lines(inputs, result), "Operating income (EBIT)"),
+        (app.cash_flow_lines(inputs, result), "Unlevered free cash flow"),
+    ):
+        line = _line(lines, label)
+        assert not line.historical_is_input and not line.projected_is_input
+
+
+def test_table_rows_are_engine_outputs(model):
+    import app
+
+    inputs, result = model
+    ufcf = _line(app.cash_flow_lines(inputs, result), "Unlevered free cash flow")
+    assert ufcf.projected == result.cash_flow.ufcf
+    assert ufcf.historical == result.historical_cash_flow.ufcf
+    pv = _line(app.discounting_lines(result), "PV of UFCF")
+    assert pv.projected == result.dcf.pv_ufcf
+
+
+def test_sbc_label_follows_toggle(model):
+    import app
+    from dataclasses import replace
+    from engine.model import run_model
+
+    inputs, result = model
+    assert any(line.label == "(+) SBC" for line in app.cash_flow_lines(inputs, result))
+    off = replace(inputs, include_sbc_addback=False)
+    assert any(line.label == "SBC (not added back)" for line in app.cash_flow_lines(off, run_model(off)))
