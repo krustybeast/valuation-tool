@@ -189,6 +189,9 @@ PRE_TAX_COST_OF_DEBT = 0.048  # coupon on outstanding bonds (YTM would be more c
 WACC_TAX_RATE = 0.16  # historical effective rate
 MARKET_CAP = 3_880_000  # $3.88T, $M
 TOTAL_DEBT = 90_510  # $M; used for both the WACC weight and the equity bridge
+# The template's own WACC from its wrong CAPM, (Rf + ERP) × β. Never computed by the
+# engine; passed as wacc_override ("template mode") to reproduce the sheet's $196.8.
+TEMPLATE_WACC = 0.091739
 
 
 def apple_wacc_inputs(equity_value: float = MARKET_CAP, debt_value: float = TOTAL_DEBT) -> WaccInputs:

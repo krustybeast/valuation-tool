@@ -37,6 +37,7 @@ from data.apple_example import (  # noqa: F401  (re-exported inputs)
     RISK_FREE_RATE,
     SBC_PCT,
     TAX_RATE,
+    TEMPLATE_WACC,
     TERMINAL_GROWTH,
     TOTAL_DEBT,
     WACC_TAX_RATE,
@@ -172,7 +173,6 @@ EXPECTED_COST_OF_EQUITY = 0.0887  # 4.25% + 1.1 × 4.2%
 EXPECTED_AFTER_TAX_COST_OF_DEBT = 0.04032  # 4.8% × (1 − 16%)
 EXPECTED_WACC = 0.087597  # corrected CAPM, market-value weights (headline)
 EXPECTED_WACC_TEMPLATE_WEIGHTS = 0.087587  # corrected CAPM, template's 97.7% / 2.3%
-TEMPLATE_WACC = 0.091739  # template's (Rf + ERP) × β; for dcf.py template-mode test
 WACC_TOLERANCE = 0.000001  # ±0.0001pp: check values are given to 4 dp of a percent
 
 
