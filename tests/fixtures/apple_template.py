@@ -362,3 +362,21 @@ EXPECTED_IMPLIED_PRICE = 211.39  # headline corrected price
 EXPECTED_UPSIDE = -0.1987
 EXPECTED_IMPLIED_PRICE_TEMPLATE_UFCF = 211.34  # same WACC, template's own UFCF
 EXPECTED_IMPLIED_PRICE_MID_YEAR = 220.33  # mid-year, Gordon TV at N − 0.5
+
+
+# =============================================================================
+# Sensitivity (methodology.md §14)
+# =============================================================================
+# The template's absolute axes (rows top → bottom, columns left → right).
+TEMPLATE_SENSITIVITY_WACC = tuple(x / 1000 for x in range(110, 65, -5))  # 11.0% … 7.0%
+TEMPLATE_SENSITIVITY_GROWTH = tuple(x / 1000 for x in range(-5, 50, 5))  # −0.5% … 4.5%
+
+# §14 "Recalculated" column: the template's own UFCF, cash, debt and shares, recalculated
+# live (the sheet's pasted grid is ~0.7% higher and stale). (WACC, g) → $ per share.
+EXPECTED_SENSITIVITY_RECALCULATED = {
+    (0.090, 0.030): 202.64,
+    (0.095, 0.030): 186.61,
+    (0.110, -0.005): 126.17,
+    (0.070, 0.045): 441.39,
+}
+SENSITIVITY_PRICE_TOLERANCE = 0.01  # ±1¢: §14 values are given to the cent

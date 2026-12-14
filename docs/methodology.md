@@ -551,6 +551,27 @@ A constant +0.7% gap across every cell suggests the table was **pasted as values
 
 **Engine rule:** the sensitivity grid must be **recalculated live** from the engine (loop over WACC × g), never stored. Its centre cell must equal the headline implied price; add a test for this.
 
+**Engine decision (decided, deviation #5):**
+- Each cell is its own `run_dcf` call with the base assumptions, changing only WACC and g. Everything else is held fixed: UFCF, terminal EBIT/D&A, valuation date/stub, mid-year toggle and the equity bridge. The module does no valuation maths of its own.
+- **Axes are centred on the base case** (`base + k × step`, k = −4…+4), not the template's absolute 7–11% / −0.5–4.5% axes. The template's grid can't contain the corrected base WACC (8.7597%) and would drift off-centre as WACC inputs change. Bankers centre the table so the middle cell ties to the headline. Because k = 0 gives exactly the base value, the centre cell matches the headline price **exactly**, not just within rounding.
+- **Defaults: 9 × 9.** WACC in **0.5%** steps (6.76%–10.76% for Apple). Terminal growth in **0.25%** steps (2.0%–4.0%). g is finer than the template's 0.5% because price is more sensitive to g near the base, and the range stays under the 4.25% risk-free rate. Both steps (and the number of steps each side) are parameters, so the UI can change them. Explicit axes can also be passed, for example the template's axes, as used in the test below.
+- Cells where the DCF is undefined (WACC ≤ g) are left empty (`None`) instead of raising an error, so one bad corner doesn't break the table. The base case itself must still be valid.
+- Each cell also stores its upside against the current price, taken from `run_dcf`, for colour-coding in the UI.
+
+**Check values (engine):**
+- On the template's axes with the template's own UFCF, the engine reproduces the "Recalculated" column above (202.64 / 186.61 / 126.17 / 441.39).
+- Corrected grid (full chain, 8.7597%, end-of-year, $/share):
+
+| WACC \ g | 2.00% | 2.50% | 3.00% | 3.50% | 4.00% |
+|---|---|---|---|---|---|
+| 6.76% | 276.24 | 298.77 | 327.29 | 364.56 | 415.34 |
+| 7.76% | 226.47 | 240.33 | 257.11 | 277.82 | 304.05 |
+| **8.76%** | 191.54 | 200.67 | **211.39** | 224.15 | 239.59 |
+| 9.76% | 165.70 | 172.02 | 179.27 | 187.69 | 197.56 |
+| 10.76% | 145.84 | 150.38 | 155.50 | 161.32 | 168.00 |
+
+  (Every other row and column of the 9 × 9 grid is omitted here.) Getting past the current $263.8 needs the top-right corner: every g at 6.76% WACC, g ≥ 2.5% at 7.26%, g ≥ 3.25% at 7.76%, or g = 4.0% at 8.26%. At the base WACC, no g up to 4.0% gets there.
+
 **Interview points:**
 - Range is huge: $127 to $445 per share. That shows how much a DCF depends on two assumptions.
 - Even the most generous common case (7% WACC, 3% g → $309) is needed just to justify the current $263.8. The market is pricing in lower risk or higher long-run growth than this model.
@@ -564,7 +585,7 @@ A constant +0.7% gap across every cell suggests the table was **pasted as values
 | 2 | Upside = current / implied − 1 | implied / current − 1 | Formula reversed |
 | 3 | Scenario selector: anything ≠ 1, 2 → Downside | Validate ∈ {1, 2, 3} | Avoid silent errors |
 | 4 | Duplicated / recalculated inputs across tabs | Single source of truth | Integrity |
-| 5 | Sensitivity table stored as values | Recalculated live | Consistency |
+| 5 | Sensitivity table stored as values, on fixed absolute axes (WACC 7–11%, g −0.5–4.5%, 0.5% steps) | Recalculated live; axes centred on the base case (default 9 × 9: WACC ±2% in 0.5% steps, g ±1% in 0.25% steps, steps adjustable) | Consistency: the centre cell always equals the headline price |
 | 6 | Valuation date implicit | Explicit input (defaults to last FY end) with stub period; end-of-year default, mid-year toggle (Gordon TV at N − 0.5 when on) | Correctness |
 | 7 | R&D % and SG&A % of OpEx typed separately | R&D % is the only input; SG&A = OpEx − R&D | One input, split always sums to OpEx (template rows sum to 100%, so results are equivalent) |
 | 8 | SBC always added back | `include_sbc_addback` toggle, **default True** (= template). False drops SBC from UFCF, treating it as a cash cost | SBC add-back is debatable (§6). Default reproduces the template exactly |
