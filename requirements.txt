@@ -3,5 +3,6 @@ streamlit>=1.50
 pandas>=2.3.3
 plotly>=6.3
 requests>=2.32
+python-dotenv>=1.2  # reads SEC_USER_AGENT from .env
 yfinance>=0.2.66
 pytest>=8.4

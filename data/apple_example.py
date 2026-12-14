@@ -189,7 +189,9 @@ BETA = 1.1  # levered, Yahoo Finance
 PRE_TAX_COST_OF_DEBT = 0.048  # coupon on outstanding bonds (YTM would be more correct)
 WACC_TAX_RATE = 0.16  # historical effective rate
 MARKET_CAP = 3_880_000  # $3.88T, $M
-TOTAL_DEBT = 90_510  # $M; used for both the WACC weight and the equity bridge
+# $M; used for both the WACC weight and the equity bridge. = LT debt + commercial paper at
+# 27 Dec 2025 (Q1 FY26 10-Q), not at FY25 year end like cash (methodology.md §13).
+TOTAL_DEBT = 90_510
 # The template's own WACC from its wrong CAPM, (Rf + ERP) × β. Never computed by the
 # engine; passed as wacc_override ("template mode") to reproduce the sheet's $196.8.
 TEMPLATE_WACC = 0.091739
@@ -213,8 +215,12 @@ def apple_wacc_inputs(equity_value: float = MARKET_CAP, debt_value: float = TOTA
 # =============================================================================
 FY25_END = date(2025, 9, 27)  # Apple FY25 year end; default valuation date (no stub)
 TERMINAL_GROWTH = 0.03  # Gordon growth g (template input)
-CASH = 132_420  # $M, cash & equivalents (open question: incl. LT securities?)
-DILUTED_SHARES = 14_681  # millions; labelled "#000's" on the sheet. Basic vs diluted unconfirmed
+# $M at FY25 year end: cash & equivalents + current + NON-current marketable securities
+# (35,934 + 18,763 + 77,723, checked against EDGAR; methodology.md §13).
+CASH = 132_420
+# Millions (labelled "#000's" on the sheet). Despite the name, this is the template's BASIC
+# cover-page count from the Q1 FY26 10-Q (methodology.md §13); kept so the check values hold.
+DILUTED_SHARES = 14_681
 CURRENT_PRICE = 263.8  # $ per share
 
 

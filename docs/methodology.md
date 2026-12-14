@@ -503,8 +503,9 @@ The engine-vs-sheet gap in template mode (+0.02% EV) comes only from the 1-dp ma
 ### Other issues to note
 - **Units label:** shares say "#000's" but must be millions for the maths to work. Cosmetic, but sloppy.
 - **Valuation date mismatch:** header says Feb '26, but discounting treats FY26 as a full year away (i.e. valuing at end of FY25, Sept 2025). If the date is really Feb '26, about 5 months of FY26 have already passed and cash flows should be discounted by a stub period. The app should take an explicit valuation date and compute discount periods from it.
-- **Cash definition:** 132,420 should be checked. Apple holds large long-term marketable securities, and whether those are counted as "cash" materially changes equity value. Interview point.
-- **Share count:** check whether 14,681m is basic or diluted. A DCF should use **diluted** shares (especially relevant given the SBC add-back).
+- **Cash definition (checked against EDGAR):** 132,420 = cash & equivalents 35,934 + current marketable securities 18,763 + **non-current** marketable securities 77,723 at FY25 year end (27 Sep 2025). So it does include the long-term securities. That's defensible (they are liquid Treasuries and corporates, not operating assets), but it adds ~$5/share, so state it. Interview point.
+- **Share count (checked against EDGAR):** 14,681m is the **basic** cover-page count from Apple's 10-Q for the quarter ended 27 Dec 2025 (14,681.1m at 16 Jan 2026). A DCF should use **diluted** shares (especially relevant given the SBC add-back). FY25 dilution (diluted − basic weighted average) is 15,004.7 − 14,948.5 = 56.2m, so the approved live-data definition would give ~14,737m.
+- **Mixed balance sheet dates:** the debt of 90,510 is also from that Q1 FY26 10-Q: long-term debt 11,827 + 76,685 + commercial paper 1,997 = 90,509 at 27 Dec 2025. Cash, however, is at FY25 year end (132,420; at 27 Dec 2025 it was 144,795). Cash and debt should come from the same balance sheet date. The engine keeps the template's figures for the Apple example so the check values hold; live data reads everything on one date (see "Live data").
 
 ### Impact of both corrections (engine figures)
 | | Template sheet | Engine, template mode | Engine, corrected |
@@ -587,6 +588,34 @@ No new calculations. `run_model` calls each step once, in model order (revenue �
 
 ---
 
+## Live data (Phase 3)
+
+Any US ticker loads from SEC EDGAR (`data/edgar.py`; market data and default assumptions follow in later steps). The template's figures stay the Apple example; live data follows the rules below. Code and tests: `data/edgar.py`, `tests/test_edgar.py` (recorded SEC JSON in `tests/fixtures/edgar/`).
+
+### Source
+- SEC's **companyfacts** API (XBRL from 10-K/10-Q filings). It holds only standard us-gaap/dei tags: company-specific lines and **segment data are not available**, so live tickers have one revenue segment (total revenue).
+- Requests carry a User-Agent with a name and contact email (SEC requirement), read from `SEC_USER_AGENT` in the gitignored `.env`. Throttled to 5 requests/second (SEC's limit is 10), retried with backoff, cached on disk for a day.
+- **Financial companies are rejected** (SIC 6000–6799: banks, insurers, brokers, REITs). Their debt is operating, not financing, so unlevered FCF isn't meaningful; they are valued on equity cash flows or P/B, P/E.
+
+### Historical years (income statement and cash flow)
+- The last **5 consecutive fiscal years** from 10-Ks; at least 3 are needed. Year label = the calendar year the fiscal year ends in.
+- A fact counts as annual if it covers **350–380 days** (52/53-week years). This drops the quarterly figures 10-Ks also contain.
+- Facts are keyed by **period end date**, never by XBRL's `fy` field: `fy` is the year of the *filing*, so a 10-K's prior-year comparatives carry the new year.
+- Several tags per line, tried in priority order **year by year** (companies switch tags, e.g. `Revenues` → `RevenueFromContractWithCustomer…` after ASC 606). When a year is reported in several 10-Ks, the **latest-filed** value wins (restated, comparable with recent years).
+- Revenue and operating income are required. COGS, R&D, taxes, D&A, SBC and capex become 0 with a warning when missing.
+- **D&A fallback:** if no cash-flow D&A tag is used (Microsoft and Alphabet tag theirs with custom tags), D&A = depreciation + intangibles amortisation from the notes, with a warning: note figures are often rounded (Microsoft's to $100M) and may leave out other amortisation.
+- **SG&A is a plug:** SG&A (& other) = revenue − COGS − R&D − operating income, so historical EBIT ties exactly to reported operating income. It's compared with reported SG&A (the SG&A tag, else selling & marketing + G&A); if they differ by more than $1M in any year, the row is labelled "SG&A & other" (e.g. Coca-Cola's "other operating charges").
+- **Working capital:** the standard change-in-WC lines from the cash flow statement, converted to **cash impact** (XBRL `IncreaseDecrease…` facts are positive when the balance rises, so asset lines flip sign). Each year's components all come from **one filing**: the latest 10-K reporting that year. Companies regroup WC lines and restate prior years on the new grouping, so mixing filings double counts (Apple's deferred revenue was a separate line through FY22, then folded into other liabilities: mixing gave FY22 1,678 instead of 1,200). A combined line (e.g. "accounts payable & accrued liabilities") is dropped when its parts are reported. Only standard tags exist, so a company's WC total can differ from its 10-K.
+- **Check:** Apple FY21–FY25 from EDGAR matches Revenue (H), Costs, D&A, SBC, capex and every WC component in this document exactly (WC totals (4,911) / 1,200 / (6,577) / 3,651 / (25,000)).
+
+### Balance sheet (approved definitions; every component shown separately)
+- One date: the **latest 10-K or 10-Q** balance sheet (the latest date with cash reported). Cash and debt are read on the same date. If a balance is repeated in later filings, the **earliest-filed** value wins: later filings repeat old balances rounded (Apple's FY25 long-term debt is 90,678 in the 10-K, 90,700 in the next 10-Q).
+- **Cash** = cash & equivalents + current marketable securities + short-term investments + non-current marketable securities. Long-term *investments* (mostly equity stakes) are not counted.
+- **Debt** = long-term debt (current + non-current) + commercial paper + other short-term borrowings. Operating leases are excluded (EBIT already bears the lease cost); finance leases are included only where a company tags them together with debt. If the current/non-current split isn't reported, total long-term debt is used. If neither commercial paper nor short-term borrowings is reported, a "loans & notes payable" total (which includes commercial paper) is used instead, so commercial paper is never counted twice.
+- **Diluted shares** = latest cover-page share count (all classes in that filing summed) + dilution from the latest fiscal year (diluted − basic weighted average, floored at 0). If no cover-page count is available (common with several share classes, e.g. Alphabet), the diluted weighted average is used, with a warning.
+
+---
+
 ## Summary: engine deviations from the template
 | # | Template | Engine | Why |
 |---|---|---|---|
@@ -608,8 +637,8 @@ Everything else (revenue build, margins, NOPAT, D&A, SBC add-back, WC as % of Δ
 
 ## Open questions
 - [x] Sensitivity grid is pasted values (stale)
-- [ ] Cash 132,420: includes long-term marketable securities?
-- [ ] Shares 14,681m: basic or diluted?
+- [x] Cash 132,420: includes long-term marketable securities? **Yes**: 35,934 + 18,763 + 77,723 at FY25 (§13, checked against EDGAR)
+- [x] Shares 14,681m: basic or diluted? **Basic**, the cover-page count from the Q1 FY26 10-Q. Debt 90,510 is from the same 10-Q (§13)
 - [x] Revenue (P) growth row: nested IF on the Assumptions selector
 - [x] Scenario inputs live on Assumptions. The Revenue (P) copies are unused hardcodes.
 - [x] Revenue (P) FY25 is hardcoded, not linked to Revenue (H)
