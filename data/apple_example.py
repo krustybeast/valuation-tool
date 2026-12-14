@@ -10,6 +10,7 @@ Units: $M for financials, millions for share counts, $ per share. Rates as decim
 
 from datetime import date
 
+from data.company import CompanyData
 from engine.cash_flow import CashFlowAssumptions
 from engine.dcf import DcfAssumptions, EquityBridgeInputs
 from engine.model import HistoricalInputs, ModelInputs
@@ -259,3 +260,24 @@ def apple_model_inputs(**overrides) -> ModelInputs:
     )
     fields.update(overrides)
     return ModelInputs(**fields)
+
+
+# =============================================================================
+# The app's default company
+# =============================================================================
+COMPANY_NAME = "Apple Inc."
+TICKER = "AAPL"
+DATA_SOURCE = "Apple example (methodology.md template)"
+
+
+def apple_company() -> CompanyData:
+    """Apple as a CompanyData: the app's default company."""
+    return CompanyData(
+        name=COMPANY_NAME,
+        ticker=TICKER,
+        data_source=DATA_SOURCE,
+        historical_years=HISTORICAL_YEARS,
+        projection_years=PROJECTION_YEARS,
+        defaults=apple_model_inputs(),
+        template_wacc=TEMPLATE_WACC,
+    )

@@ -69,6 +69,62 @@ def test_invalid_input_shows_error_not_crash():
     assert not any(m.label == "Implied share price" for m in at.metric)
 
 
+# --- Any company, not just Apple ------------------------------------------------------
+
+def _run_other() -> AppTest:
+    import app
+    from tests.fixtures.other_company import other_company
+
+    at = AppTest.from_file(APP_PATH, default_timeout=TIMEOUT_SECONDS)
+    at.session_state[app.COMPANY_STATE_KEY] = other_company()
+    at.run()
+    assert not at.exception, at.exception
+    return at
+
+
+def test_other_company_renders_from_its_own_data():
+    from engine.model import run_model
+    from tests.fixtures.other_company import N_HIST, SEGMENT_NAME, other_company
+
+    at = _run_other()
+    assert not at.error
+    assert at.title[0].value.startswith("Other Co. (OTHR)")
+    # One segment → one growth expander; no template → no template-mode checkbox.
+    assert [e.label for e in at.expander][0] == SEGMENT_NAME
+    assert not any(r.key == "growth_1_selected" for r in at.radio)
+    assert not any(c.key == "template_mode" for c in at.checkbox)
+    # Defaults come from the company (2.5% terminal growth, not Apple's 3%).
+    assert at.number_input(key="terminal_growth").value == pytest.approx(2.5)
+    expected = run_model(other_company().defaults).dcf.implied_price
+    assert _price(at) == pytest.approx(expected, abs=0.005)
+    # Tables use the company's years: 4 actuals.
+    revenue = next(df.value for df in at.dataframe if SEGMENT_NAME in df.value.index)
+    assert [c for c in revenue.columns if c.endswith("A")] == [
+        f"{y}A" for y in apple.HISTORICAL_YEARS[-N_HIST:]
+    ]
+
+
+def test_changing_company_resets_inputs():
+    import app
+    from tests.fixtures.other_company import other_company
+
+    at = _run(mid=lambda a: a.toggle(key="mid_year").set_value(True))
+    assert at.toggle(key="mid_year").value
+    at.session_state[app.COMPANY_STATE_KEY] = other_company()
+    at.run()
+    assert not at.exception, at.exception
+    assert not at.toggle(key="mid_year").value  # back to the new company's default
+    assert at.number_input(key="terminal_growth").value == pytest.approx(2.5)
+
+
+def test_reset_button_keeps_the_company():
+    at = _run_other()
+    at.toggle(key="mid_year").set_value(True).run()
+    at.button[0].click().run()
+    assert not at.toggle(key="mid_year").value
+    assert at.title[0].value.startswith("Other Co.")
+
+
 # --- Projection tables and bridge ----------------------------------------------------
 
 @pytest.fixture(scope="module")

@@ -1,5 +1,9 @@
 """Streamlit UI for the DCF. UI only: no finance maths here.
 
+Company-agnostic: every default, year label and segment expander comes from a
+CompanyData (data/company.py). Apple (the methodology.md template) is the default
+company; another can be put in session state under COMPANY_STATE_KEY.
+
 The sidebar collects raw values (rates typed in percent). They are then turned into
 engine dataclasses and valued with one engine.model.run_model() call. All validation
 lives in the engine: any ValueError is shown as an error and the page stops, so it
@@ -19,46 +23,54 @@ import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from data import apple_example as apple
-from engine.cash_flow import DEFAULT_INCLUDE_SBC_ADDBACK, CashFlowAssumptions
-from engine.dcf import DEFAULT_MID_YEAR_CONVENTION, EquityBridgeInputs, fiscal_year_end_after
+from data.apple_example import apple_company
+from data.company import CompanyData
+from engine.cash_flow import CashFlowAssumptions
+from engine.dcf import EquityBridgeInputs, fiscal_year_end_after
 from engine.model import ModelInputs, ModelResult, run_model
 from engine.operating import OperatingAssumptions
 from engine.revenue import Segment
 from engine.scenarios import Scenario, ScenarioRow
-from engine.sensitivity import (
-    DEFAULT_GROWTH_STEP,
-    DEFAULT_GROWTH_STEPS_EACH_SIDE,
-    DEFAULT_WACC_STEP,
-    DEFAULT_WACC_STEPS_EACH_SIDE,
-)
 from engine.wacc import WaccInputs
 
 # --- Display constants -----------------------------------------------------------
-COMPANY_NAME = "Apple Inc."
-TICKER = "AAPL"
 PERCENT = 100.0  # rates are typed in percent in the UI (7.0 = 7%); the engine takes decimals
 CASES = ("Upside", "Base", "Downside")  # column order matches Scenario 1, 2, 3
-YEAR_LABELS = [str(y) for y in apple.PROJECTION_YEARS]
 ONE_DAY = timedelta(days=1)  # the valuation date must fall before the first projected year end
 # Keeps the sensitivity grid at most 17 × 17, still readable on screen.
 MAX_SENSITIVITY_STEPS_EACH_SIDE = 8
 PCT_FORMAT = "%.2f"  # two decimals: Rf is 4.25%
 PCT_STEP = 0.1  # +/- buttons on percent inputs, in percentage points
 
-# "Other projections" editor: column → (help text, Apple default row as decimals).
+# Session state: the company being valued (absent → Apple), and the key of the company
+# the sidebar widgets were last filled from (a change clears them, see main()).
+COMPANY_STATE_KEY = "company"
+LOADED_COMPANY_STATE_KEY = "loaded_company_key"
+
+# "Other projections" editor: column → help text.
 OTHER_LINES = {
-    "Tax": ("Tax rate, % of EBIT (unlevered taxes)", apple.TAX_RATE),
-    "D&A": ("D&A, % of revenue (added back)", apple.DA_PCT),
-    "SBC": ("SBC, % of revenue (added back if the toggle is on)", apple.SBC_PCT),
-    "Capex": ("Capex, % of revenue (subtracted)", apple.CAPEX_PCT),
+    "Tax": "Tax rate, % of EBIT (unlevered taxes)",
+    "D&A": "D&A, % of revenue (added back)",
+    "SBC": "SBC, % of revenue (added back if the toggle is on)",
+    "Capex": "Capex, % of revenue (subtracted)",
     "WC": (
         "Cash from working capital, % of the CHANGE in revenue. "
-        "+ = cash inflow (added to UFCF); negative = growth consumes cash",
-        apple.WC_PCT,
+        "+ = cash inflow (added to UFCF); negative = growth consumes cash"
     ),
-    "R&D": ("R&D, % of OpEx. Display only: SG&A = OpEx − R&D", apple.RD_SHARE_OF_OPEX),
+    "R&D": "R&D, % of OpEx. Display only: SG&A = OpEx − R&D",
 }
+
+
+def other_line_defaults(d: ModelInputs) -> dict[str, tuple[float, ...]]:
+    """The company's default row (decimals) for each OTHER_LINES column."""
+    return {
+        "Tax": d.operating.tax_rate,
+        "D&A": d.cash_flow.da_pct_of_revenue,
+        "SBC": d.cash_flow.sbc_pct_of_revenue,
+        "Capex": d.cash_flow.capex_pct_of_revenue,
+        "WC": d.cash_flow.wc_pct_of_revenue_change,
+        "R&D": d.operating.rd_share_of_opex,
+    }
 
 
 # --- Raw sidebar values ------------------------------------------------------------
@@ -71,7 +83,7 @@ class ScenarioLine:
 
 @dataclass
 class RawInputs:
-    growth: list[ScenarioLine]  # one per segment, same order as apple.HISTORICAL_SEGMENT_REVENUE
+    growth: list[ScenarioLine]  # one per segment, same order as the company's segments
     gross_margin: ScenarioLine
     operating_margin: ScenarioLine
     other: pd.DataFrame  # years × OTHER_LINES, in percent
@@ -90,7 +102,7 @@ class RawInputs:
     current_price: float
     include_sbc_addback: bool
     template_mode: bool
-    template_wacc: float
+    template_wacc: float | None  # None when the company has no template
     wacc_step: float
     wacc_steps_each_side: int
     growth_step: float
@@ -119,20 +131,20 @@ def _pct_input(
     )
 
 
-def _scenario_line(label: str, key: str, scenarios: dict) -> ScenarioLine:
+def _scenario_line(label: str, key: str, row: ScenarioRow, years: list[str]) -> ScenarioLine:
     """Selector + years × cases editor for one scenario line, inside its own expander."""
     options = [s.value for s in Scenario]
     with st.expander(label):
         selected = st.radio(
             "Scenario",
             options=options,
-            index=options.index(int(scenarios["selected"])),
+            index=options.index(int(row.selected)),
             format_func=lambda v: Scenario(v).name.title(),
             horizontal=True,
             key=f"{key}_selected",
         )
         default = pd.DataFrame(
-            {case: _pct(scenarios[case.lower()]) for case in CASES}, index=YEAR_LABELS
+            {case: _pct(getattr(row, case.lower())) for case in CASES}, index=years
         )
         default.index.name = "Year"
         table = st.data_editor(
@@ -147,35 +159,44 @@ def _scenario_line(label: str, key: str, scenarios: dict) -> ScenarioLine:
     return ScenarioLine(label=label, table=table, selected=selected)
 
 
-def _reset() -> None:
-    st.session_state.clear()
+def _clear_inputs() -> None:
+    """Drop every widget value (back to the company's defaults); keep the company itself."""
+    for key in list(st.session_state.keys()):
+        if key != COMPANY_STATE_KEY:
+            del st.session_state[key]
 
 
-def sidebar() -> tuple[RawInputs, st.delta_generator.DeltaGenerator]:
-    """Draw every input. Returns the raw values and a container for the WACC build."""
+def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGenerator]:
+    """Draw every input, pre-filled from the company. Returns the raw values and a
+    container for the WACC build."""
+    d = company.defaults
+    w, b = d.wacc_inputs, d.bridge
+    years = [str(y) for y in company.projection_years]
+    fy_end = d.last_fiscal_year_end
+
     sb = st.sidebar
     sb.title("Assumptions")
-    sb.button("Reset to Apple defaults", on_click=_reset, width="stretch")
+    sb.button(f"Reset to {company.ticker} defaults", on_click=_clear_inputs, width="stretch")
     sb.caption("Rates in %. $M unless stated. Each line has its own scenario selector.")
 
     with sb:
         st.subheader("Revenue growth")
         growth = [
-            _scenario_line(name, f"growth_{i}", apple.GROWTH_SCENARIOS[name])
-            for i, name in enumerate(apple.HISTORICAL_SEGMENT_REVENUE)
+            _scenario_line(s.name, f"growth_{i}", s.growth, years)
+            for i, s in enumerate(d.segments)
         ]
 
         st.subheader("Margins (% of revenue)")
-        gross_margin = _scenario_line("Gross margin", "gross_margin", apple.GROSS_MARGIN_SCENARIOS)
+        gross_margin = _scenario_line("Gross margin", "gross_margin", d.operating.gross_margin, years)
         operating_margin = _scenario_line(
-            "Operating margin (drives EBIT)", "operating_margin", apple.OPERATING_MARGIN_SCENARIOS
+            "Operating margin (drives EBIT)", "operating_margin", d.operating.operating_margin, years
         )
 
         st.subheader("Other projections")
         with st.expander("Tax, D&A, SBC, capex, WC, R&D split"):
             st.caption("Single case (no scenarios), as in the template.")
             default = pd.DataFrame(
-                {col: _pct(row) for col, (_, row) in OTHER_LINES.items()}, index=YEAR_LABELS
+                {col: _pct(row) for col, row in other_line_defaults(d).items()}, index=years
             )
             default.index.name = "Year"
             other = st.data_editor(
@@ -184,84 +205,89 @@ def sidebar() -> tuple[RawInputs, st.delta_generator.DeltaGenerator]:
                 num_rows="fixed",
                 column_config={
                     col: st.column_config.NumberColumn(col, help=text, format=PCT_FORMAT, step=PCT_STEP)
-                    for col, (text, _) in OTHER_LINES.items()
+                    for col, text in OTHER_LINES.items()
                 },
             )
 
         st.subheader("WACC")
         with st.expander("Cost of capital", expanded=True):
-            rf = _pct_input("Risk-free rate (%)", apple.RISK_FREE_RATE, "rf", "10-year US Treasury yield")
-            erp = _pct_input("Equity risk premium (%)", apple.EQUITY_RISK_PREMIUM, "erp")
-            beta = st.number_input("Levered beta", value=apple.BETA, step=0.05, format="%.2f", key="beta")
+            rf = _pct_input("Risk-free rate (%)", w.risk_free_rate, "rf", "10-year US Treasury yield")
+            erp = _pct_input("Equity risk premium (%)", w.equity_risk_premium, "erp")
+            beta = st.number_input("Levered beta", value=w.beta, step=0.05, format="%.2f", key="beta")
             kd = _pct_input(
-                "Pre-tax cost of debt (%)", apple.PRE_TAX_COST_OF_DEBT, "kd",
-                "Template uses the bond coupon; the current yield to maturity is more correct",
+                "Pre-tax cost of debt (%)", w.pre_tax_cost_of_debt, "kd",
+                "Ideally the current yield to maturity on the company's debt",
             )
             wacc_tax = _pct_input(
-                "Tax rate for the debt shield (%)", apple.WACC_TAX_RATE, "wacc_tax",
+                "Tax rate for the debt shield (%)", w.tax_rate, "wacc_tax",
                 "One rate for one constant WACC; separate from the year-by-year projection tax row",
             )
             market_cap = st.number_input(
-                "Market cap ($M)", value=float(apple.MARKET_CAP), step=10_000.0, format="%.0f",
+                "Market cap ($M)", value=float(w.equity_value), step=10_000.0, format="%.0f",
                 key="market_cap",
             )
             st.caption(
-                "Market cap is its own input (not price × diluted shares), so the weights "
-                "match the template's $3.88T. Debt for the weights is the balance-sheet debt below."
+                "Market cap (equity weight) is its own input. "
+                "Debt for the weights is the balance-sheet debt below."
             )
             wacc_box = st.container()
 
         st.subheader("Terminal value and timing")
-        g = _pct_input("Terminal growth (%)", apple.TERMINAL_GROWTH, "terminal_growth", "Gordon growth g")
+        g = _pct_input("Terminal growth (%)", d.terminal_growth, "terminal_growth", "Gordon growth g")
         valuation_date = st.date_input(
             "Valuation date",
-            value=apple.FY25_END,
-            min_value=apple.FY25_END,
-            max_value=fiscal_year_end_after(apple.FY25_END) - ONE_DAY,
+            value=d.valuation_date or fy_end,
+            min_value=fy_end,
+            max_value=fiscal_year_end_after(fy_end) - ONE_DAY,
             key="valuation_date",
-            help="Defaults to the FY25 year end (no stub). A later date discounts a stub period for FY26.",
+            help=(
+                f"FY{company.historical_years[-1]} year end ({fy_end:%d %b %Y}) = no stub. "
+                f"A later date discounts a stub period for FY{company.projection_years[0]}."
+            ),
         )
         mid_year = st.toggle(
-            "Mid-year convention", value=DEFAULT_MID_YEAR_CONVENTION, key="mid_year",
+            "Mid-year convention", value=d.mid_year_convention, key="mid_year",
             help="Discount each year's cash flow from mid-year. The Gordon TV moves to N − 0.5 with it.",
         )
 
         st.subheader("Balance sheet and market")
-        cash = st.number_input("Cash & equivalents ($M)", value=float(apple.CASH), step=1_000.0, format="%.0f", key="cash")
+        cash = st.number_input("Cash & equivalents ($M)", value=float(b.cash), step=1_000.0, format="%.0f", key="cash")
         debt = st.number_input(
-            "Total debt ($M)", value=float(apple.TOTAL_DEBT), step=1_000.0, format="%.0f", key="debt",
+            "Total debt ($M)", value=float(b.debt), step=1_000.0, format="%.0f", key="debt",
             help="One figure for both the WACC weights and the equity bridge",
         )
         shares = st.number_input(
-            "Diluted shares (millions)", value=float(apple.DILUTED_SHARES), step=10.0, format="%.0f",
+            "Diluted shares (millions)", value=float(b.diluted_shares), step=10.0, format="%.0f",
             key="shares",
         )
         price = st.number_input(
-            "Current share price ($)", value=apple.CURRENT_PRICE, step=1.0, format="%.2f", key="price"
+            "Current share price ($)", value=float(b.current_price), step=1.0, format="%.2f", key="price"
         )
 
         st.subheader("Options")
-        sbc = st.toggle("Add back SBC", value=DEFAULT_INCLUDE_SBC_ADDBACK, key="sbc_addback")
+        sbc = st.toggle("Add back SBC", value=d.include_sbc_addback, key="sbc_addback")
         st.caption(
             "⚠️ Debatable. SBC is non-cash but dilutes shareholders; critics (e.g. Damodaran) "
             "treat it as a cash cost. Off = SBC is not added back to UFCF."
         )
-        template_mode = st.checkbox("Template mode (use the template's WACC)", key="template_mode")
-        template_wacc = _pct_input(
-            "Template WACC (%)", apple.TEMPLATE_WACC, "template_wacc",
-            "The template's (Rf + ERP) × β figure. Reproduces its $196.8 price.",
-            disabled=not template_mode,
-        )
-        st.caption("Template mode only swaps the WACC. The correct-CAPM build above is still shown.")
+        template_mode, template_wacc = False, None
+        if company.template_wacc is not None:
+            template_mode = st.checkbox("Template mode (use the template's WACC)", key="template_mode")
+            template_wacc = _pct_input(
+                "Template WACC (%)", company.template_wacc, "template_wacc",
+                "The template's (Rf + ERP) × β figure. Reproduces the template's implied price.",
+                disabled=not template_mode,
+            )
+            st.caption("Template mode only swaps the WACC. The correct-CAPM build above is still shown.")
         with st.expander("Sensitivity grid steps"):
-            wacc_step = _pct_input("WACC step (%)", DEFAULT_WACC_STEP, "wacc_step")
+            wacc_step = _pct_input("WACC step (%)", d.wacc_step, "wacc_step")
             wacc_n = st.number_input(
-                "WACC steps each side", value=DEFAULT_WACC_STEPS_EACH_SIDE, min_value=0,
+                "WACC steps each side", value=d.wacc_steps_each_side, min_value=0,
                 max_value=MAX_SENSITIVITY_STEPS_EACH_SIDE, key="wacc_n",
             )
-            growth_step = _pct_input("Terminal growth step (%)", DEFAULT_GROWTH_STEP, "growth_step")
+            growth_step = _pct_input("Terminal growth step (%)", d.growth_step, "growth_step")
             growth_n = st.number_input(
-                "Growth steps each side", value=DEFAULT_GROWTH_STEPS_EACH_SIDE, min_value=0,
+                "Growth steps each side", value=d.growth_steps_each_side, min_value=0,
                 max_value=MAX_SENSITIVITY_STEPS_EACH_SIDE, key="growth_n",
             )
 
@@ -300,13 +326,17 @@ def _scenario_row(line: ScenarioLine) -> ScenarioRow:
     return ScenarioRow(*rows, selected=line.selected)
 
 
-def build_model_inputs(raw: RawInputs) -> ModelInputs:
-    """Build the engine dataclasses. Raises ValueError (from the engine) on invalid input."""
+def build_model_inputs(raw: RawInputs, company: CompanyData) -> ModelInputs:
+    """Build the engine dataclasses. Raises ValueError (from the engine) on invalid input.
+
+    Reported historicals and the fiscal year end are not editable: they come from the company.
+    """
+    d = company.defaults
     segments = [
-        Segment(name=name, historical=history, growth=_scenario_row(line))
-        for (name, history), line in zip(apple.HISTORICAL_SEGMENT_REVENUE.items(), raw.growth)
+        Segment(name=s.name, historical=s.historical, growth=_scenario_row(line))
+        for s, line in zip(d.segments, raw.growth, strict=True)
     ]
-    other = {col: _decimals(raw.other, col, OTHER_LINES[col][0]) for col in OTHER_LINES}
+    other = {col: _decimals(raw.other, col, OTHER_LINES[col]) for col in OTHER_LINES}
     return ModelInputs(
         segments=segments,
         operating=OperatingAssumptions(
@@ -321,7 +351,7 @@ def build_model_inputs(raw: RawInputs) -> ModelInputs:
             wc_pct_of_revenue_change=other["WC"],
             capex_pct_of_revenue=other["Capex"],
         ),
-        historicals=apple.apple_historicals(),
+        historicals=d.historicals,
         wacc_inputs=WaccInputs(
             risk_free_rate=raw.risk_free_rate / PERCENT,
             equity_risk_premium=raw.equity_risk_premium / PERCENT,
@@ -338,7 +368,7 @@ def build_model_inputs(raw: RawInputs) -> ModelInputs:
             current_price=raw.current_price,
         ),
         terminal_growth=raw.terminal_growth / PERCENT,
-        last_fiscal_year_end=apple.FY25_END,
+        last_fiscal_year_end=d.last_fiscal_year_end,
         valuation_date=raw.valuation_date,
         mid_year_convention=raw.mid_year,
         include_sbc_addback=raw.include_sbc_addback,
@@ -398,8 +428,6 @@ def render_headline(result: ModelResult, raw: RawInputs) -> None:
 # --- Tables: historical (A) next to projected (E); blue = input ----------------------
 INPUT_COLOR = "#2370cd"  # blue = input (template convention); readable on light and dark themes
 TOTAL_BACKGROUND = "rgba(128, 128, 128, 0.15)"  # subtle tint for total rows, works on both themes
-HIST_COLUMNS = [f"{y}A" for y in apple.HISTORICAL_YEARS]  # A = actual (reported)
-PROJ_COLUMNS = [f"{y}E" for y in apple.PROJECTION_YEARS]  # E = estimate (projected)
 ROW_HEIGHT_PX = 35  # st.dataframe row height, used to show every row without scrolling
 CHART_HEIGHT_PX = 380
 INCREASE_COLOR = "#257de0"  # diverging blue: adds to value
@@ -437,22 +465,31 @@ class Line:
     total: bool = False
 
 
+def hist_columns(company: CompanyData) -> list[str]:
+    return [f"{y}A" for y in company.historical_years]  # A = actual (reported)
+
+
+def proj_columns(company: CompanyData) -> list[str]:
+    return [f"{y}E" for y in company.projection_years]  # E = estimate (projected)
+
+
 def _cells(values: Sequence[float | None] | None, n: int) -> list[float]:
     if values is None:
         return [math.nan] * n
     return [math.nan if v is None else float(v) for v in values]
 
 
-def _table(lines: list[Line], with_historical: bool = True) -> None:
-    """Render lines as a styled dataframe: blue input cells, tinted total rows."""
+def _table(lines: list[Line], hist_cols: list[str], proj_cols: list[str]) -> None:
+    """Render lines as a styled dataframe: blue input cells, tinted total rows.
+    Pass no historical columns for a projection-only table."""
     labels = [line.label for line in lines]
     assert len(set(labels)) == len(labels), f"duplicate row labels: {labels}"
-    columns = (HIST_COLUMNS if with_historical else []) + PROJ_COLUMNS
-    n_hist, n_proj = len(HIST_COLUMNS), len(PROJ_COLUMNS)
+    columns = hist_cols + proj_cols
+    n_hist, n_proj = len(hist_cols), len(proj_cols)
 
     data, css = [], []
     for line in lines:
-        hist = _cells(line.historical, n_hist) if with_historical else []
+        hist = _cells(line.historical, n_hist) if n_hist else []
         proj = _cells(line.projected, n_proj)
         data.append(hist + proj)
         flags = ([line.historical_is_input] * len(hist)) + ([line.projected_is_input] * n_proj)
@@ -556,26 +593,27 @@ def discounting_lines(result: ModelResult) -> list[Line]:
     ]
 
 
-def render_projections(inputs: ModelInputs, result: ModelResult) -> None:
+def render_projections(company: CompanyData, inputs: ModelInputs, result: ModelResult) -> None:
     st.subheader("Projections")
     st.caption(
         f":blue[Blue] = input (reported figure or assumption); default colour = calculated. "
         "A = actual, E = estimate. $M unless stated."
     )
+    hist, proj = hist_columns(company), proj_columns(company)
     tabs = st.tabs(["Revenue", "Operating / NOPAT", "Cash flow / UFCF", "Discounting"])
     with tabs[0]:
-        _table(revenue_lines(inputs, result))
+        _table(revenue_lines(inputs, result), hist, proj)
     with tabs[1]:
-        _table(operating_lines(inputs, result))
+        _table(operating_lines(inputs, result), hist, proj)
         st.caption("EBIT is driven by the operating margin; OpEx is the plug and the R&D/SG&A split is display only.")
     with tabs[2]:
-        _table(cash_flow_lines(inputs, result))
+        _table(cash_flow_lines(inputs, result), hist, proj)
         st.caption(
             "Working capital uses cash-flow-statement signs: positive = cash inflow, added to UFCF. "
             "Capex is shown positive and subtracted."
         )
     with tabs[3]:
-        _table(discounting_lines(result), with_historical=False)
+        _table(discounting_lines(result), [], proj)
         st.caption(
             f"Stub fraction {result.dcf.stub_fraction:.3f} "
             f"({'mid-year' if inputs.mid_year_convention else 'end-of-year'} discounting). "
@@ -584,14 +622,15 @@ def render_projections(inputs: ModelInputs, result: ModelResult) -> None:
 
 
 # --- EV → equity bridge -------------------------------------------------------------
-def render_bridge(inputs: ModelInputs, result: ModelResult) -> None:
+def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult) -> None:
     d, b = result.dcf, inputs.bridge
+    proj = proj_columns(company)
     st.subheader("Enterprise value → equity value")
     left, right = st.columns([2, 3])
 
     with left:
         rows = [
-            (f"PV of UFCF ({PROJ_COLUMNS[0]}–{PROJ_COLUMNS[-1]})", _money(d.sum_pv_ufcf)),
+            (f"PV of UFCF ({proj[0]}–{proj[-1]})", _money(d.sum_pv_ufcf)),
             ("PV of terminal value", _money(d.pv_terminal_value)),
             ("Enterprise value", _money(d.enterprise_value)),
             ("(+) Cash & equivalents", _money(b.cash)),
@@ -613,7 +652,7 @@ def render_bridge(inputs: ModelInputs, result: ModelResult) -> None:
             ("Terminal value (undiscounted)", _money(d.terminal_value)),
             ("TV discount period (years)", f"{d.terminal_discount_period:.2f}"),
             ("TV % of enterprise value", f"{d.tv_pct_of_ev:.1%}"),
-            (f"EBITDA {PROJ_COLUMNS[-1]} (EBIT + D&A)", _money(d.terminal_ebitda)),
+            (f"EBITDA {proj[-1]} (EBIT + D&A)", _money(d.terminal_ebitda)),
             ("Implied EV/EBITDA (TV / EBITDA)", multiple),
         ]
         st.dataframe(
@@ -726,19 +765,36 @@ def render_sensitivity(inputs: ModelInputs, result: ModelResult) -> None:
     )
 
 
-def main() -> None:
-    st.set_page_config(page_title=f"{TICKER} DCF", layout="wide")
-    raw, wacc_box = sidebar()
+def current_company() -> CompanyData:
+    """The company being valued: the one in session state, else the Apple example.
 
-    st.title(f"{COMPANY_NAME} ({TICKER}): DCF valuation")
+    Widgets keep their values by key across reruns and ignore new defaults, so when the
+    company changes every input is cleared first. Otherwise a new company would silently
+    inherit the previous one's numbers.
+    """
+    company = st.session_state.get(COMPANY_STATE_KEY) or apple_company()
+    if st.session_state.get(LOADED_COMPANY_STATE_KEY) != company.key:
+        _clear_inputs()
+        st.session_state[LOADED_COMPANY_STATE_KEY] = company.key
+    return company
+
+
+def main() -> None:
+    company = current_company()
+    st.set_page_config(page_title=f"{company.ticker} DCF", layout="wide")
+    raw, wacc_box = sidebar(company)
+
+    years = company.projection_years
+    st.title(f"{company.name} ({company.ticker}): DCF valuation")
     st.caption(
-        f"Unlevered free cash flow DCF, {len(YEAR_LABELS)}-year projection "
-        f"({YEAR_LABELS[0]}–{YEAR_LABELS[-1]}). Base year FY{apple.HISTORICAL_YEARS[-1]} "
-        f"(ended {apple.FY25_END:%d %b %Y}). $M unless stated."
+        f"Unlevered free cash flow DCF, {len(years)}-year projection ({years[0]}–{years[-1]}). "
+        f"Base year FY{company.historical_years[-1]} "
+        f"(ended {company.defaults.last_fiscal_year_end:%d %b %Y}). $M unless stated. "
+        f"Data: {company.data_source}."
     )
 
     try:
-        inputs = build_model_inputs(raw)
+        inputs = build_model_inputs(raw, company)
         result = run_model(inputs)
     except ValueError as err:
         st.error(f"Can't value the company with these inputs: {err}")
@@ -747,11 +803,11 @@ def main() -> None:
     render_wacc_build(wacc_box, result)
     render_headline(result, raw)
     st.divider()
-    render_bridge(inputs, result)
+    render_bridge(company, inputs, result)
     st.divider()
     render_sensitivity(inputs, result)
     st.divider()
-    render_projections(inputs, result)
+    render_projections(company, inputs, result)
 
 
 if __name__ == "__main__":  # Streamlit runs the script as __main__; tests import it
