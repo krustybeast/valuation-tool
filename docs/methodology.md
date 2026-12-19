@@ -650,6 +650,55 @@ A current price is required to build the defaults (the bridge and the WACC's equ
 
 ---
 
+## Trading comps (Phase 4)
+
+The template has no comps tab, so these rules are the engine's own (approved). Code and tests: `engine/comps.py`, `tests/test_comps.py` (a hand-calculated synthetic peer set; check values in the test docstring).
+
+**Principle: every peer is built like the target.** Peer financials come from EDGAR with the same definitions as the DCF (cash, debt, diluted shares, EBITDA); only the price comes from Yahoo. Yahoo's own multiples use different EV and EBITDA definitions, so they're shown only as a cross-check (and as a labelled fallback for foreign peers, below). Multiples are only comparable when the numerator and denominator are defined identically for every company.
+
+### Definitions
+| Item | Definition | Why |
+|---|---|---|
+| Market cap | Price × diluted shares (cover page + FY dilution, as in "Live data") | One share count across the DCF, EV and P/E |
+| EV | Market cap + debt − cash (the bridge's cash and debt) | The DCF bridge run backwards, so the target's implied price undoes exactly what built the peer's EV. A peer identical to the target values it at its own price (tested) |
+| LTM | Latest 10-K: the fiscal year. Latest 10-Q: last FY + current year-to-date − prior year-to-date, both year-to-date figures from the **same 10-Q** (step 2) | Standard LTM build. LTM also lines up peers whose fiscal years end in different months |
+| EV/Revenue | EV ÷ LTM revenue | |
+| EV/EBITDA | EV ÷ LTM EBITDA, EBITDA = operating income + D&A as reported | Same EBITDA as the DCF's implied exit multiple (§12) |
+| P/E | Market cap ÷ LTM net income attributable to the parent | Same as price ÷ EPS on one share count. Quarterly EPS doesn't add up exactly to a year, because the share count changes |
+
+### NM ("not meaningful")
+A multiple is NM, and is shown but **left out of the statistics**, if:
+- its denominator is ≤ 0 (revenue, EBITDA or net income), or its numerator is ≤ 0 (negative EV, i.e. net cash above market cap). So **no negative multiple** is ever used;
+- it is above the cap: **EV/Revenue 30x, EV/EBITDA 100x, P/E 100x** (a multiple equal to the cap is kept). Above these, the multiple reflects depressed earnings or bad data, not how the market prices the business.
+
+The user can include or exclude **any** peer. An excluded peer stays in the table, and the statistics update without refetching. An NM multiple never enters the statistics, even for an included peer.
+
+### Statistics and implied price
+- Per multiple, over included peers with a meaningful value: **min, 25th percentile, median, 75th percentile, max**. Quartiles use linear interpolation at position (n − 1) × q, the same as Excel's `QUARTILE.INC` (`statistics.quantiles(method="inclusive")`).
+- At least **3** meaningful values are needed; otherwise that multiple shows "too few peers" and gives no implied price.
+- **Implied price.** EV multiples: EV = multiple × target's LTM metric → equity = EV + cash − debt → ÷ diluted shares, using the same bridge function as the DCF (`dcf.equity_value_from_ev`). P/E: equity = multiple × target's net income → ÷ diluted shares. Not applicable when the target's own metric is ≤ 0.
+- **Range = 25th–75th percentile**, median as the midpoint. Upside = implied ÷ current − 1 (as in deviation #2). The target is never in its own peer set.
+
+### Target metrics
+- **Live tickers:** LTM from EDGAR (step 2), the live bridge and the current price.
+- **Apple example:** the template's FY25 figures (revenue, EBIT, D&A) and its bridge (cash 132,420, debt 90,510, 14,681m shares, $263.8), so the comps and the DCF share one bridge on the football field. Net income FY25 comes from Apple's 10-K (not in the template). **Labelled in the UI:** peer multiples are today's, while the metrics are FY25 (to 27 Sep 2025). This date mismatch makes the comps range stale; load live AAPL for current comps.
+
+### Peers
+- **Suggestions:** a short curated list per ticker in `data/peers.py` (judgement calls, stated as such) plus free-text entry for any ticker. There is no reliable free source of peer sets, and SIC codes are too coarse.
+- **Foreign peers** (20-F/40-F filers, or not on EDGAR at all) have no us-gaap 10-K/10-Q data. They use **Yahoo's multiples as a fallback**, labelled "Yahoo definitions", and are **excluded by default**: the user must include them deliberately.
+
+### Data that can't be pulled reliably (flagged in the UI)
+1. **Forward (NTM) multiples:** these need consensus estimates, which have no reliable free source. LTM only.
+2. **Adjusted (non-GAAP) EBITDA and earnings:** only GAAP figures are available, so one-offs stay in. P/E is the most exposed; exclude distorted peers.
+3. **Quarterly D&A with custom tags** (Microsoft, Alphabet): if quarterly D&A is missing, LTM EBITDA = LTM EBIT + last FY D&A, with a warning.
+4. **Minority interest, preferred stock, equity stakes:** not in EV (matching the DCF bridge). A warning is shown if a peer's tagged minority interest is above 2% of its EV.
+5. **Peer price missing on Yahoo:** the peer is dropped with a warning (no price fallback, as for the target).
+6. **Financial companies** (SIC 6000–6799): rejected as peers, as in Phase 3.
+7. **Recent IPOs and spin-offs:** without prior-year comparatives, no LTM can be built; the peer is flagged and left out.
+8. **Stale filers:** a peer whose LTM ends more than 120 days before the newest in the set gets a warning.
+
+---
+
 ## Summary: engine deviations from the template
 | # | Template | Engine | Why |
 |---|---|---|---|

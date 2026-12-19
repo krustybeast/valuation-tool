@@ -120,6 +120,35 @@ class EquityBridgeInputs:
             raise ValueError("Current price must be > 0")
 
 
+def equity_value_from_ev(enterprise_value: float, bridge: EquityBridgeInputs) -> float:
+    """EV → equity: Equity = EV + Cash − Debt (methodology.md §13).
+
+    The one place this bridge is calculated: the DCF and trading comps both call it.
+    """
+    return float(enterprise_value) + bridge.cash - bridge.debt
+
+
+def price_per_share(equity_value: float, bridge: EquityBridgeInputs) -> float:
+    """Implied price = Equity / diluted shares."""
+    return float(equity_value) / bridge.diluted_shares
+
+
+def market_capitalisation(bridge: EquityBridgeInputs) -> float:
+    """Market value of equity = current price × diluted shares ($M)."""
+    return bridge.current_price * bridge.diluted_shares
+
+
+def enterprise_value_from_market(bridge: EquityBridgeInputs) -> float:
+    """Market EV = market cap + Debt − Cash: the bridge run backwards, so a comps
+    multiple built on it and applied through equity_value_from_ev round-trips exactly."""
+    return market_capitalisation(bridge) + bridge.debt - bridge.cash
+
+
+def upside(implied_price: float, bridge: EquityBridgeInputs) -> float:
+    """implied / current − 1 (deviation #2; negative = stock looks overvalued)."""
+    return implied_price / bridge.current_price - 1
+
+
 @dataclass(frozen=True)
 class DcfResult:
     stub_fraction: float
@@ -178,8 +207,8 @@ def run_dcf(
     ev = sum_pv + pv_tv
 
     ebitda = float(final_year_ebit) + float(final_year_da)
-    equity = ev + bridge.cash - bridge.debt
-    price = equity / bridge.diluted_shares
+    equity = equity_value_from_ev(ev, bridge)
+    price = price_per_share(equity, bridge)
 
     return DcfResult(
         stub_fraction=stub,
@@ -197,5 +226,5 @@ def run_dcf(
         implied_ev_ebitda=terminal_value / ebitda if ebitda > 0 else None,
         equity_value=equity,
         implied_price=price,
-        upside=price / bridge.current_price - 1,
+        upside=upside(price, bridge),
     )
