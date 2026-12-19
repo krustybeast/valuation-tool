@@ -1,3 +1,15 @@
+> **🚧 Work in progress.** The DCF engine, interactive app and live ticker loading are complete and tested. Trading comps are being built now; a football field chart, Excel export and a hosted version are next.
+
+## Status
+
+| Phase | What | Status |
+|---|---|---|
+| 1 | DCF engine (revenue → operating → cash flow → WACC → DCF → sensitivity) | ✅ Done |
+| 2 | Interactive Streamlit app (inputs, bridge, projection tables, sensitivity grid) | ✅ Done |
+| 3 | Live data for any US ticker (SEC EDGAR + Yahoo Finance) | ✅ Done |
+| 4 | Trading comps (peer multiples, implied price range) | 🔨 In progress |
+| 5 | Football field chart, Excel export, hosted demo | ⏳ Planned |
+
 # Valuation Tool
 
 A Streamlit app that values a public company the way investment bankers do: an unlevered free cash flow DCF built by revenue segment, with per-line Upside / Base / Downside scenarios, a WACC build, an EV → equity bridge and a WACC × terminal growth sensitivity grid. Apple is pre-loaded from the template; any US-listed ticker loads live from SEC EDGAR (financials) and Yahoo Finance (price, beta, 10-year Treasury), with default assumptions set from its history. Every assumption is editable and the outputs recalculate on each change.
