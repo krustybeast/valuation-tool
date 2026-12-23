@@ -1,6 +1,6 @@
 # Valuation Tool
 
-A Streamlit app that values a public company the way investment bankers do: an unlevered free cash flow DCF built by revenue segment, with per-line Upside / Base / Downside scenarios, a WACC build, an EV → equity bridge and a WACC × terminal growth sensitivity grid. Apple is pre-loaded from the template; any US-listed ticker loads live from SEC EDGAR (financials) and Yahoo Finance (price, beta, 10-year Treasury), with default assumptions set from its history. Every assumption is editable and the outputs recalculate on each change.
+A Streamlit app that values a public company the way investment bankers do: an unlevered free cash flow DCF built by revenue segment, with Upside / Base / Downside scenarios, a WACC build, an EV → equity bridge and a WACC × terminal growth sensitivity grid. Apple is pre-loaded from the template; any US-listed ticker loads live from SEC EDGAR (financials) and Yahoo Finance (price, beta, 10-year Treasury), with default assumptions set from its history. Every assumption is editable and the outputs recalculate on each change.
 
 ![The app with the built-in Apple example: sidebar assumptions, headline valuation and the EV → equity bridge](docs/screenshot.png)
 
