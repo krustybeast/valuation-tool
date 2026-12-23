@@ -29,7 +29,8 @@ class CompanyData:
     # Where each figure came from: (item, value as shown, source). Empty for the example.
     sources: tuple[tuple[str, str, str], ...] = ()
     warnings: tuple[str, ...] = ()  # data gaps and fallbacks the user should check
-    raw_beta: float | None = None  # Yahoo's raw beta, shown beside the (adjusted) default
+    raw_beta: float | None = None  # raw beta (Yahoo's or calculated), shown beside the default
+    raw_beta_source: str | None = None  # a few words on where the raw beta came from
     # "SG&A & other" when the historical SG&A plug includes other operating lines.
     sga_label: str = "SG&A"
     # Label for the bridge's share count. The engine field is diluted_shares either way;

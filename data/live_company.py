@@ -100,6 +100,7 @@ def build_company(
         warnings=edgar.warnings + tuple(w for w in market.warnings if not w.startswith("Price"))
         + defaults.warnings,
         raw_beta=market.beta.value,
+        raw_beta_source=market.beta.short_source,
         sga_label=SGA_WITH_OTHER_LABEL if h.sga_includes_other else "SG&A",
     )
 

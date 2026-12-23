@@ -338,8 +338,36 @@ def test_loading_a_ticker_values_it(fake_loader):
     assert at.number_input(key="beta").value == pytest.approx(ko.defaults.wacc_inputs.beta)
     assert any("Raw beta (Yahoo" in c.value for c in at.sidebar.caption)
     assert any(e.label.startswith("Data sources and checks") for e in at.expander)
-    assert len(at.warning) == len(ko.warnings)
+    assert len(at.warning) == len(ko.warnings) + 1  # each check, plus the notice under the headline
     assert not at.checkbox  # no template mode for live tickers
+
+
+def test_sources_panel_collapsed_below_headline_with_notice(fake_loader):
+    at = _load(_live(_run()), "ko")
+    n = len(_ko_company().warnings)
+    panel = next(e for e in at.expander if e.label.startswith("Data sources and checks"))
+    assert panel.label == f"Data sources and checks ({n} to check)"
+    assert panel.proto.expanded is False
+    notice = at.warning[0]
+    assert notice.value == f'{n} data items to check: see "Data sources and checks" below.'
+    # Order on the page: headline metrics, then the notice, then the panel.
+    order = [type(el).__name__ + ":" + str(getattr(el, "label", getattr(el, "value", "")))
+             for el in at.main]
+    metric = max(i for i, s in enumerate(order) if s.startswith("Metric:"))
+    notice_at = next(i for i, s in enumerate(order) if s.startswith("Warning:") and "data items to check" in s)
+    panel_at = next(i for i, s in enumerate(order) if s.startswith("Expander:Data sources"))
+    assert metric < notice_at < panel_at
+
+
+def test_beta_caption_names_its_source(fake_loader):
+    at = _load(_live(_run()), "ko")
+    assert any(c.value.startswith("Raw beta (Yahoo, 5-year monthly): 0.26.") for c in at.sidebar.caption)
+
+
+def test_apple_example_has_no_checks_notice():
+    at = _run()
+    assert not any("to check" in w.value for w in at.warning)
+    assert not any(e.label.startswith("Data sources") for e in at.expander)
 
 
 def test_load_resets_inputs_to_the_new_defaults(fake_loader):

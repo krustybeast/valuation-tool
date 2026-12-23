@@ -270,7 +270,8 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
             beta = st.number_input("Levered beta", value=w.beta, step=0.05, format="%.2f", key="beta")
             if company.raw_beta is not None:
                 st.caption(
-                    f"Raw beta (Yahoo, 5-year monthly): {company.raw_beta:.2f}. "
+                    f"Raw beta ({company.raw_beta_source or 'source not recorded'}): "
+                    f"{company.raw_beta:.2f}. "
                     "Default is Blume-adjusted: 0.67 × raw + 0.33."
                 )
             kd = _pct_input(
@@ -867,12 +868,26 @@ def current_company() -> CompanyData:
     return company
 
 
+SOURCES_PANEL = "Data sources and checks"
+
+
+def render_checks_notice(company: CompanyData) -> None:
+    """One line under the headline when the data has items to check (the panel stays shut)."""
+    n = len(company.warnings)
+    if n:
+        st.warning(
+            f"{n} data item{'s' if n != 1 else ''} to check: see \"{SOURCES_PANEL}\" below.",
+            icon="⚠️",
+        )
+
+
 def render_sources(company: CompanyData) -> None:
-    """Where every figure came from, and what to check (live tickers only)."""
+    """Where every figure came from, and what to check (live tickers only). Collapsed, so
+    it doesn't push the headline down; render_checks_notice flags it when needed."""
     if not company.sources and not company.warnings:
         return
-    label = f"Data sources and checks ({len(company.warnings)} to check)"
-    with st.expander(label, expanded=bool(company.warnings)):
+    label = f"{SOURCES_PANEL} ({len(company.warnings)} to check)"
+    with st.expander(label, expanded=False):
         for warning in company.warnings:
             st.warning(warning)
         if company.sources:
@@ -896,17 +911,18 @@ def main() -> None:
         f"(ended {company.defaults.last_fiscal_year_end:%d %b %Y}). $M unless stated. "
         f"Data: {company.data_source}."
     )
-    render_sources(company)
-
     try:
         inputs = build_model_inputs(raw, company)
         result = run_model(inputs)
     except ValueError as err:
         st.error(f"Can't value the company with these inputs: {err}")
+        render_sources(company)  # still reachable: the checks may explain the error
         st.stop()
 
     render_wacc_build(wacc_box, result)
     render_headline(result, raw)
+    render_checks_notice(company)
+    render_sources(company)
     st.divider()
     render_bridge(company, inputs, result)
     st.divider()

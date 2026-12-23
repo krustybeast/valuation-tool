@@ -9,7 +9,9 @@ What each field is used for (defaults are set in step 4, engine/defaults.py):
 - price: the bridge's current price. **No fallback**: a missing price stays empty and
   the user types it (the engine rejects price ≤ 0 with a clear message).
 - beta: CAPM. Yahoo's is a raw 5-year monthly beta vs the S&P 500 (not Bloomberg's
-  adjusted beta). Fallback 1.0.
+  adjusted beta). When Yahoo's profile has none (it often doesn't on cloud hosts), the
+  same beta is calculated from Yahoo's monthly price history: 60 monthly returns
+  regressed on ^GSPC (at least 36 needed). Fallback 1.0.
 - risk-free rate: the 10-year US Treasury yield (^TNX). Fallback 4.25%.
 - shares and market cap: reference only. The bridge uses EDGAR's diluted share count,
   and the WACC's equity value is price × that count (approved), so both use the same
@@ -49,6 +51,17 @@ FALLBACK_BETA = 1.0  # the market's beta: assumes average systematic risk
 # almost certainly bad data. Either way, the fallback is used.
 BETA_MAX = 5.0
 
+# Calculated beta, used when Yahoo's profile has none (methodology.md "Market data"):
+BETA_INDEX_SYMBOL = "^GSPC"  # S&P 500 price index, Yahoo's own benchmark for its beta
+BETA_LOOKBACK_MONTHS = 60  # 5 years of monthly returns, Yahoo's window
+BETA_MIN_MONTHS = 36  # 3 years; fewer returns give too noisy a slope to default to
+# Short source labels for the sidebar's raw-beta caption:
+BETA_SHORT_YAHOO = "Yahoo, 5-year monthly"
+BETA_SHORT_CALCULATED = f"calculated, 5-year monthly vs {BETA_INDEX_SYMBOL}"
+BETA_SHORT_FALLBACK = "fallback, no beta available"
+BETA_HISTORY_PERIOD = "6y"  # fetched with a margin so 60 complete months are always there
+MONTHS_PER_YEAR = 12
+
 YAHOO = "Yahoo Finance (yfinance)"
 
 
@@ -58,6 +71,7 @@ class MarketValue:
     value: float | None
     source: str
     warning: str | None = None  # set when the value is missing or a fallback
+    short_source: str | None = None  # a few words for tight spots (the beta caption)
 
     @property
     def ok(self) -> bool:
@@ -94,6 +108,10 @@ class QuoteSource(Protocol):
     def profile(self, symbol: str) -> Mapping:
         """At least `beta` (yfinance info)."""
 
+    def monthly_closes(self, symbol: str) -> Mapping[str, float]:
+        """Month-end closes keyed by "YYYY-MM", adjusted for splits but not dividends.
+        May include the current, unfinished month."""
+
 
 QUOTE_KEYS = ("lastPrice", "shares", "marketCap", "currency")
 
@@ -112,6 +130,16 @@ class YFinanceSource:
         import yfinance as yf
 
         return dict(yf.Ticker(symbol).info or {})
+
+    def monthly_closes(self, symbol: str) -> Mapping[str, float]:
+        import yfinance as yf
+
+        # auto_adjust=False: "Close" is split-adjusted only, i.e. price returns, matching
+        # the ^GSPC price index ("Adj Close" would add dividends to one side only).
+        history = yf.Ticker(symbol).history(
+            period=BETA_HISTORY_PERIOD, interval="1mo", auto_adjust=False
+        )
+        return {f"{ts:%Y-%m}": float(close) for ts, close in history["Close"].items()}
 
 
 # --- Parsing (pure) --------------------------------------------------------------------------
@@ -134,19 +162,91 @@ def parse_price(quote: Mapping) -> MarketValue:
     return MarketValue(price, source)
 
 
-def parse_beta(profile: Mapping) -> MarketValue:
+def yahoo_beta_problem(profile: Mapping) -> str | None:
+    """Why Yahoo's profile beta can't be used, or None if it can."""
     beta = _finite(profile.get("beta"))
     if beta is None:
-        return _beta_fallback("not available")
+        return "Yahoo has no beta"
     if not 0 < beta <= BETA_MAX:
-        return _beta_fallback(f"Yahoo's {beta:.2f} is outside (0, {BETA_MAX:g}]")
-    return MarketValue(beta, f"{YAHOO}: 5-year monthly beta vs S&P 500 (raw, unadjusted)")
+        return f"Yahoo's beta {beta:.2f} is outside (0, {BETA_MAX:g}]"
+    return None
+
+
+def parse_beta(profile: Mapping) -> MarketValue:
+    """Yahoo's own beta, or the 1.0 fallback (MarketClient first tries a calculated beta)."""
+    problem = yahoo_beta_problem(profile)
+    if problem:
+        return _beta_fallback(problem)
+    return MarketValue(
+        _finite(profile["beta"]), f"{YAHOO}: 5-year monthly beta vs S&P 500 (raw, unadjusted)",
+        short_source=BETA_SHORT_YAHOO,
+    )
+
+
+def _month_index(month: str) -> int:
+    """"YYYY-MM" → a running month count, so consecutive months differ by 1."""
+    year, mon = month.split("-")
+    return int(year) * MONTHS_PER_YEAR + int(mon) - 1
+
+
+def regression_beta(
+    stock: Mapping[str, float], index: Mapping[str, float], current_month: str
+) -> tuple[float | None, int]:
+    """Raw beta from monthly closes: OLS slope of stock returns on index returns.
+
+    beta = cov(r_stock, r_index) / var(r_index), with simple returns
+    r_t = P_t / P_(t−1) − 1 over consecutive calendar months. The current month is
+    unfinished, so it is dropped; the last BETA_LOOKBACK_MONTHS returns are used.
+    Returns (beta, number of returns), or (None, n) if fewer than BETA_MIN_MONTHS.
+    """
+    months = sorted(
+        m for m in stock.keys() & index.keys()
+        if m < current_month and _finite(stock[m]) and _finite(index[m])
+        and stock[m] > 0 and index[m] > 0
+    )
+    pairs = [
+        (stock[b] / stock[a] - 1, index[b] / index[a] - 1)
+        for a, b in zip(months, months[1:])
+        if _month_index(b) - _month_index(a) == 1  # a gap would be a multi-month return
+    ][-BETA_LOOKBACK_MONTHS:]
+    n = len(pairs)
+    if n < BETA_MIN_MONTHS:
+        return None, n
+    mean_s = sum(s for s, _ in pairs) / n
+    mean_m = sum(m for _, m in pairs) / n
+    covariance = sum((s - mean_s) * (m - mean_m) for s, m in pairs)
+    variance = sum((m - mean_m) ** 2 for _, m in pairs)
+    if variance == 0:
+        return None, n
+    return covariance / variance, n  # the 1/(n−1) factors cancel
+
+
+def calculated_beta(
+    stock: Mapping[str, float], index: Mapping[str, float], current_month: str, why: str
+) -> MarketValue:
+    """The regression beta as a MarketValue, or the 1.0 fallback saying why it failed.
+    `why` says why Yahoo's own beta wasn't used."""
+    beta, n = regression_beta(stock, index, current_month)
+    if beta is None:
+        return _beta_fallback(
+            f"{why}; too little price history to calculate one "
+            f"({n} monthly returns, need {BETA_MIN_MONTHS})"
+        )
+    if not 0 < beta <= BETA_MAX:
+        return _beta_fallback(f"{why}; the calculated beta {beta:.2f} is outside (0, {BETA_MAX:g}]")
+    return MarketValue(
+        beta,
+        f"Calculated ({why}): OLS slope of {n} monthly price returns vs the S&P 500 "
+        f"({BETA_INDEX_SYMBOL}), from Yahoo price history (raw, unadjusted)",
+        short_source=BETA_SHORT_CALCULATED,
+    )
 
 
 def _beta_fallback(reason: str) -> MarketValue:
     return MarketValue(
         FALLBACK_BETA, "fallback: market beta",
         f"{reason}; using {FALLBACK_BETA:g} (the market's beta). Check it.",
+        short_source=BETA_SHORT_FALLBACK,
     )
 
 
@@ -219,7 +319,9 @@ class MarketClient:
         market_cap = parse_millions(quote, "marketCap", "market cap")
         if quote_error:
             price, shares, market_cap = (failed(quote_error, v) for v in (price, shares, market_cap))
-        beta = failed(profile_error, parse_beta(profile)) if profile_error else parse_beta(profile)
+        problem = profile_error or yahoo_beta_problem(profile)
+        # Yahoo's beta is missing or unusable: calculate it from price history.
+        beta = self._calculated_beta(symbol, problem) if problem else parse_beta(profile)
         rf = parse_risk_free_rate(treasury)
         if treasury_error:
             rf = failed(treasury_error, rf)
@@ -231,6 +333,15 @@ class MarketClient:
         if not data.warnings:
             self._cache[symbol] = (self._clock(), data)
         return data
+
+    def _calculated_beta(self, symbol: str, why: str) -> MarketValue:
+        stock_job = self._pool.submit(self.source.monthly_closes, symbol)
+        index_job = self._pool.submit(self.source.monthly_closes, BETA_INDEX_SYMBOL)
+        stock, stock_error = self._result(stock_job)
+        index, index_error = self._result(index_job)
+        if stock_error or index_error:
+            return _beta_fallback(f"{why}; price history for a calculated beta: {stock_error or index_error}")
+        return calculated_beta(stock, index, f"{self._now():%Y-%m}", why)
 
     def _result(self, job) -> tuple[Mapping, str | None]:
         """(data, None) or ({}, a short reason). Never raises."""

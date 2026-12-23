@@ -619,7 +619,16 @@ Any US ticker loads from SEC EDGAR (`data/edgar.py`; market data and default ass
 ### Market data (`data/market.py`, Yahoo Finance via yfinance)
 yfinance is unofficial and unreliable, so every field carries its source and, when missing or replaced, a warning. Nothing fails the page. Each Yahoo call has a 10-second timeout; complete results are cached for 15 minutes (results with any warning are not cached, so they are retried).
 - **Current price:** Yahoo's last price, in USD. **No fallback:** if it's missing, the field stays empty and must be typed in (a made-up price would silently set the upside).
-- **Beta:** Yahoo's raw 5-year monthly beta vs the S&P 500 (not Bloomberg's adjusted beta). Kept if 0 < β ≤ 5; otherwise, or if missing, **β = 1.0** (the market's beta) with a warning. A β ≤ 0 would put the cost of equity at or below Rf.
+- **Beta:** Yahoo's raw 5-year monthly beta vs the S&P 500 (not Bloomberg's adjusted beta), kept if 0 < β ≤ 5. A β ≤ 0 would put the cost of equity at or below Rf.
+  - **Calculated beta when Yahoo's is missing or outside (0, 5].** Yahoo's profile often has no beta on cloud hosts (the hosted app fell back to 1.0 for every ticker), so the same statistic is calculated from Yahoo's monthly price history:
+    - **Prices:** month-end `Close`, adjusted for splits but **not dividends** (price returns), for the stock and for `^GSPC`, the S&P 500 price index. Mixing a dividend-adjusted stock with a price index would tilt the comparison.
+    - **Returns:** simple returns `r_t = P_t / P_(t−1) − 1` between **consecutive calendar months**, only months both series have. The current month is unfinished and is dropped. A missing month drops the returns on both sides of it instead of creating a two-month return.
+    - **Window:** the last **60** monthly returns (5 years, Yahoo's window). At least **36** are needed; with fewer, β = 1.0 with a warning.
+    - **Beta:** the OLS slope, `β = cov(r_stock, r_index) / var(r_index)`.
+    - It must also be in (0, 5]; otherwise β = 1.0 with a warning. The source line says "Calculated", why Yahoo's beta wasn't used, and how many months went in.
+    - **Check values (2026-12-23, Nov 2021 – Nov 2026, 60 returns):** MSFT 1.057 calculated vs Yahoo 1.057; KO 0.263 vs 0.262; AAPL 1.071 vs 1.071. The match suggests Yahoo uses the same method.
+  - **Fallback:** if neither beta is usable (or the price history can't be fetched), **β = 1.0** (the market's beta) with a warning.
+  - The result, Yahoo's or calculated, is the **raw beta**: the Blume adjustment below applies to either.
 - **Risk-free rate:** the 10-year US Treasury yield (`^TNX`, quoted in percent, ÷ 100). Kept if in (0%, 15%]; otherwise **4.25%** (the Apple template's Rf) with a warning.
 - **Shares and market cap from Yahoo are reference only.** The bridge uses EDGAR's diluted shares, and the WACC's equity value will be price × those same shares (step 4), so the WACC weights and the implied price use one share count. Yahoo's share count is the same cover-page figure as EDGAR's (Apple 14,532.2m), a useful cross-check.
 
@@ -637,7 +646,7 @@ Live tickers start from rules applied to their reported history; every default s
 | D&A, SBC | 3-year average % of revenue, flat | Same approach as the template |
 | Capex | Starts at the 3-year average % of revenue and **fades linearly to D&A %** by year 10 (up or down) | The terminal year is grown forever, so it must be a steady state: capex ≈ D&A, the asset base just maintained. Holding an investment peak flat understates value (Microsoft: 25.3% capex vs 10.0% D&A, implied $292 flat vs $426 faded). Deviates from the template's flat capex, which this rule doesn't apply to (Apple example keeps 3.0% flat) |
 | Working capital | **0%** of the change in revenue; the window's aggregate ratio is shown beside it | Ratios swing wildly (Apple: 4% → 60% → 47% → −100%), so an average is noise |
-| Beta | **Blume-adjusted:** 0.67 × Yahoo's raw beta + 0.33, with the raw beta shown next to it | Betas regress toward 1 over time; this is Bloomberg's "adjusted beta", the banker standard. Coca-Cola's raw 0.26 becomes 0.51 |
+| Beta | **Blume-adjusted:** 0.67 × raw beta + 0.33 (raw = Yahoo's, or calculated when Yahoo has none; see "Market data"), with the raw beta and its source shown next to it | Betas regress toward 1 over time; this is Bloomberg's "adjusted beta", the banker standard. Coca-Cola's raw 0.26 becomes 0.51 |
 | Risk-free rate | 10-year Treasury yield (`^TNX`) | See "Market data" |
 | Equity risk premium | 4.2% (Damodaran, as in the template) | Not pullable; update yearly |
 | Pre-tax cost of debt | Interest expense ÷ average debt (last two fiscal year ends), kept if within Rf + [0%, 6%]; otherwise Rf + 1.5%, with a warning | No free source of bond yields. Outside the band the ratio reflects old coupons or capitalised interest, not today's cost of borrowing |

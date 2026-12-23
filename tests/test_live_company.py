@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from data import edgar, live_company
+from data import market as market_module
 from data.edgar import EdgarClient
 from data.live_company import CompanyLoadError, build_company, load_company
 from data.market import MarketClient, MarketData, MarketValue
@@ -38,7 +39,7 @@ def _market(ticker: str, price: float | None = None, missing_price: bool = False
         ticker=ticker,
         price=(MarketValue(None, "Yahoo", "not available; enter the current price") if missing_price
                else MarketValue(price or default_price, "Yahoo: last price")),
-        beta=MarketValue(beta, "Yahoo: beta"),
+        beta=MarketValue(beta, "Yahoo: beta", short_source=market_module.BETA_SHORT_YAHOO),
         risk_free_rate=MarketValue(RISK_FREE, "Yahoo: ^TNX"),
         shares=MarketValue(None, "Yahoo", "not available"),
         market_cap=MarketValue(None, "Yahoo", "not available"),
@@ -84,6 +85,21 @@ def test_raw_beta_kept_beside_blume_default(company):
     assert company.defaults.wacc_inputs.beta == pytest.approx(
         defaults.BLUME_RAW_WEIGHT * raw + defaults.BLUME_MARKET_WEIGHT
     )
+
+
+def test_calculated_beta_is_the_raw_beta_and_blume_still_applies():
+    from dataclasses import replace
+    calculated = MarketValue(
+        0.31, "Calculated (Yahoo has no beta): OLS slope of 60 monthly price returns vs the S&P 500 (^GSPC)",
+        short_source=market_module.BETA_SHORT_CALCULATED,
+    )
+    c = build_company(_edgar("KO"), replace(_market("KO"), beta=calculated), TODAY)
+    assert c.raw_beta == 0.31 and c.raw_beta_source == market_module.BETA_SHORT_CALCULATED
+    assert c.defaults.wacc_inputs.beta == pytest.approx(
+        defaults.BLUME_RAW_WEIGHT * 0.31 + defaults.BLUME_MARKET_WEIGHT
+    )
+    row = next(r for r in c.sources if r[0] == "Raw beta")
+    assert row[1:] == ("0.31", calculated.source)
 
 
 # --- Company-specific -------------------------------------------------------------------------
