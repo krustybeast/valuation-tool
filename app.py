@@ -59,7 +59,19 @@ PRICE_OVERRIDE_KEY = LOADER_KEY_PREFIX + "price"
 LOAD_ERROR_KEY = LOADER_KEY_PREFIX + "error"
 SOURCE_APPLE = "Apple example (template)"
 SOURCE_LIVE = "Live ticker (SEC + Yahoo)"
-KEPT_STATE_KEYS = {COMPANY_STATE_KEY, LIVE_COMPANY_STATE_KEY}
+# Generation of the sidebar inputs. Every input's key ends in it, and _clear_inputs()
+# increases it. Deleting session_state keys alone doesn't reset a widget in the browser:
+# with an unchanged key the frontend keeps the widget and sends its old value back, so a
+# new company would be valued with the previous one's numbers. A new key is a new widget,
+# which starts from the new company's defaults.
+GENERATION_KEY = "input_generation"
+WIDGET_KEY_SEPARATOR = "__g"
+KEPT_STATE_KEYS = {COMPANY_STATE_KEY, LIVE_COMPANY_STATE_KEY, GENERATION_KEY}
+
+
+def widget_key(name: str) -> str:
+    """A sidebar input's key for the current generation, e.g. "cash__g3"."""
+    return f"{name}{WIDGET_KEY_SEPARATOR}{st.session_state.get(GENERATION_KEY, 0)}"
 
 # "Other projections" editor: column → help text.
 OTHER_LINES = {
@@ -140,7 +152,7 @@ def _pct_input(
 ) -> float:
     """A percent number input with a decimal default; returns the typed percent."""
     return st.number_input(
-        label, value=default * PERCENT, step=PCT_STEP, format=PCT_FORMAT, key=key, help=help,
+        label, value=default * PERCENT, step=PCT_STEP, format=PCT_FORMAT, key=widget_key(key), help=help,
         disabled=disabled,
     )
 
@@ -155,7 +167,7 @@ def _scenario_line(label: str, key: str, row: ScenarioRow, years: list[str]) -> 
             index=options.index(int(row.selected)),
             format_func=lambda v: Scenario(v).name.title(),
             horizontal=True,
-            key=f"{key}_selected",
+            key=widget_key(f"{key}_selected"),
         )
         default = pd.DataFrame(
             {case: _pct(getattr(row, case.lower())) for case in CASES}, index=years
@@ -163,7 +175,7 @@ def _scenario_line(label: str, key: str, row: ScenarioRow, years: list[str]) -> 
         default.index.name = "Year"
         table = st.data_editor(
             default,
-            key=f"{key}_table",
+            key=widget_key(f"{key}_table"),
             num_rows="fixed",
             column_config={
                 case: st.column_config.NumberColumn(case, format=PCT_FORMAT, step=PCT_STEP)
@@ -178,7 +190,8 @@ def _clear_inputs() -> None:
     the company picker."""
     for key in list(st.session_state.keys()):
         if key not in KEPT_STATE_KEYS and not str(key).startswith(LOADER_KEY_PREFIX):
-            del st.session_state[key]
+            del st.session_state[key]  # tidy up: the old generation's widgets are gone
+    st.session_state[GENERATION_KEY] = st.session_state.get(GENERATION_KEY, 0) + 1
 
 
 def _on_source_change() -> None:
@@ -187,6 +200,23 @@ def _on_source_change() -> None:
         st.session_state[COMPANY_STATE_KEY] = None
     else:
         st.session_state[COMPANY_STATE_KEY] = st.session_state.get(LIVE_COMPANY_STATE_KEY)
+
+
+def _shown_company() -> CompanyData:
+    """The company on the page: the one in session state, else the Apple example."""
+    return st.session_state.get(COMPANY_STATE_KEY) or apple_company()
+
+
+def still_showing_message() -> str:
+    c = _shown_company()
+    return f"The page still shows {c.name} ({c.ticker}); its figures are unchanged."
+
+
+def render_load_error_banner() -> None:
+    """Above the headline: a refused ticker didn't replace the company on the page."""
+    if st.session_state.get(SOURCE_KEY) == SOURCE_LIVE and (error := st.session_state.get(LOAD_ERROR_KEY)):
+        ticker = st.session_state.get(TICKER_KEY, "").strip().upper()
+        st.warning(f"Couldn't load {ticker or 'that ticker'}. {still_showing_message()}", icon="⚠️")
 
 
 def company_picker() -> None:
@@ -215,7 +245,7 @@ def company_picker() -> None:
             st.session_state[LIVE_COMPANY_STATE_KEY] = company
             st.session_state[COMPANY_STATE_KEY] = company
     if error := st.session_state.get(LOAD_ERROR_KEY):
-        sb.error(error)
+        sb.error(f"{error}\n\nNot loaded. {still_showing_message()}")
     elif st.session_state.get(LIVE_COMPANY_STATE_KEY) is None:
         sb.info("Enter a US ticker and press Load. The Apple example is shown until then.")
 
@@ -255,7 +285,7 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
             default.index.name = "Year"
             other = st.data_editor(
                 default,
-                key="other_table",
+                key=widget_key("other_table"),
                 num_rows="fixed",
                 column_config={
                     col: st.column_config.NumberColumn(col, help=text, format=PCT_FORMAT, step=PCT_STEP)
@@ -267,7 +297,7 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
         with st.expander("Cost of capital", expanded=True):
             rf = _pct_input("Risk-free rate (%)", w.risk_free_rate, "rf", "10-year US Treasury yield")
             erp = _pct_input("Equity risk premium (%)", w.equity_risk_premium, "erp")
-            beta = st.number_input("Levered beta", value=w.beta, step=0.05, format="%.2f", key="beta")
+            beta = st.number_input("Levered beta", value=w.beta, step=0.05, format="%.2f", key=widget_key("beta"))
             if company.raw_beta is not None:
                 st.caption(
                     f"Raw beta ({company.raw_beta_source or 'source not recorded'}): "
@@ -284,7 +314,7 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
             )
             market_cap = st.number_input(
                 "Market cap ($M)", value=float(w.equity_value), step=10_000.0, format="%.0f",
-                key="market_cap",
+                key=widget_key("market_cap"),
             )
             st.caption(
                 "Market cap (equity weight) is its own input. "
@@ -299,40 +329,40 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
             value=d.valuation_date or fy_end,
             min_value=fy_end,
             max_value=fiscal_year_end_after(fy_end) - ONE_DAY,
-            key="valuation_date",
+            key=widget_key("valuation_date"),
             help=(
                 f"FY{company.historical_years[-1]} year end ({fy_end:%d %b %Y}) = no stub. "
                 f"A later date discounts a stub period for FY{company.projection_years[0]}."
             ),
         )
         mid_year = st.toggle(
-            "Mid-year convention", value=d.mid_year_convention, key="mid_year",
+            "Mid-year convention", value=d.mid_year_convention, key=widget_key("mid_year"),
             help="Discount each year's cash flow from mid-year. The Gordon TV moves to N − 0.5 with it.",
         )
 
         st.subheader("Balance sheet and market")
-        cash = st.number_input("Cash & equivalents ($M)", value=float(b.cash), step=1_000.0, format="%.0f", key="cash")
+        cash = st.number_input("Cash & equivalents ($M)", value=float(b.cash), step=1_000.0, format="%.0f", key=widget_key("cash"))
         debt = st.number_input(
-            "Total debt ($M)", value=float(b.debt), step=1_000.0, format="%.0f", key="debt",
+            "Total debt ($M)", value=float(b.debt), step=1_000.0, format="%.0f", key=widget_key("debt"),
             help="One figure for both the WACC weights and the equity bridge",
         )
         shares = st.number_input(
             f"{company.shares_label} (millions)", value=float(b.diluted_shares), step=10.0, format="%.0f",
-            key="shares", help=company.shares_note,
+            key=widget_key("shares"), help=company.shares_note,
         )
         price = st.number_input(
-            "Current share price ($)", value=float(b.current_price), step=1.0, format="%.2f", key="price"
+            "Current share price ($)", value=float(b.current_price), step=1.0, format="%.2f", key=widget_key("price")
         )
 
         st.subheader("Options")
-        sbc = st.toggle("Add back SBC", value=d.include_sbc_addback, key="sbc_addback")
+        sbc = st.toggle("Add back SBC", value=d.include_sbc_addback, key=widget_key("sbc_addback"))
         st.caption(
             "⚠️ Debatable. SBC is non-cash but dilutes shareholders; critics (e.g. Damodaran) "
             "treat it as a cash cost. Off = SBC is not added back to UFCF."
         )
         template_mode, template_wacc = False, None
         if company.template_wacc is not None:
-            template_mode = st.checkbox("Template mode (use the template's WACC)", key="template_mode")
+            template_mode = st.checkbox("Template mode (use the template's WACC)", key=widget_key("template_mode"))
             template_wacc = _pct_input(
                 "Template WACC (%)", company.template_wacc, "template_wacc",
                 "The template's (Rf + ERP) × β figure. Reproduces the template's implied price.",
@@ -343,12 +373,12 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
             wacc_step = _pct_input("WACC step (%)", d.wacc_step, "wacc_step")
             wacc_n = st.number_input(
                 "WACC steps each side", value=d.wacc_steps_each_side, min_value=0,
-                max_value=MAX_SENSITIVITY_STEPS_EACH_SIDE, key="wacc_n",
+                max_value=MAX_SENSITIVITY_STEPS_EACH_SIDE, key=widget_key("wacc_n"),
             )
             growth_step = _pct_input("Terminal growth step (%)", d.growth_step, "growth_step")
             growth_n = st.number_input(
                 "Growth steps each side", value=d.growth_steps_each_side, min_value=0,
-                max_value=MAX_SENSITIVITY_STEPS_EACH_SIDE, key="growth_n",
+                max_value=MAX_SENSITIVITY_STEPS_EACH_SIDE, key=widget_key("growth_n"),
             )
 
     raw = RawInputs(
@@ -487,7 +517,7 @@ def render_headline(result: ModelResult, raw: RawInputs) -> None:
     )
     multiple = "n/a" if d.implied_ev_ebitda is None else f"{d.implied_ev_ebitda:.1f}x"
     bottom[3].metric(
-        "Terminal EV/EBITDA",
+        "TV / EBITDA",
         multiple,
         help="Implied terminal multiple: TV / final-year EBITDA (EBIT + D&A). "
         "A sanity check on the Gordon growth TV.",
@@ -587,23 +617,33 @@ def _table(lines: list[Line], hist_cols: list[str], proj_cols: list[str]) -> Non
             row_css.append("; ".join(style))
         css.append(row_css)
 
-    frame = pd.DataFrame(data, index=labels, columns=columns)
+    # Cells go to the browser as display strings: Streamlit shows any missing value as
+    # "None" whatever the Styler's na_rep says, so a blank cell must be an empty string
+    # (e.g. the first year's growth, which has no prior year).
+    text = [
+        ["" if math.isnan(v) else FORMATTERS[line.fmt](v) for v in row]
+        for line, row in zip(lines, data)
+    ]
+    frame = pd.DataFrame(text, index=labels, columns=columns)
     css_frame = pd.DataFrame(css, index=labels, columns=columns)
     styler = frame.style.apply(lambda _: css_frame, axis=None)
-    for line in lines:
-        styler = styler.format(
-            FORMATTERS[line.fmt], subset=pd.IndexSlice[[line.label], :], na_rep=""
-        )
-    st.dataframe(styler, width="stretch", height=ROW_HEIGHT_PX * (len(lines) + 1) + 3)
+    st.dataframe(
+        styler, width="stretch", height=ROW_HEIGHT_PX * (len(lines) + 1) + 3,
+        column_config={c: st.column_config.Column(alignment="right") for c in columns},
+    )
 
 
 def revenue_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
     hist, proj = result.historical_revenue, result.revenue
+    # With one segment the total rows would repeat it, so they're left out and the
+    # segment row is shaded as the total instead.
+    single = len(inputs.segments) == 1
     lines = [
-        Line(s.name, s.historical, proj.segment_revenue[s.name], historical_is_input=True)
+        Line(s.name, s.historical, proj.segment_revenue[s.name], historical_is_input=True, total=single)
         for s in inputs.segments
     ]
-    lines.append(Line("Total net sales", hist.totals, proj.totals, total=True))
+    if not single:
+        lines.append(Line("Total net sales", hist.totals, proj.totals, total=True))
     lines += [
         Line(
             f"{s.name} growth", hist.segment_growth[s.name], proj.segment_growth[s.name],
@@ -611,7 +651,8 @@ def revenue_lines(inputs: ModelInputs, result: ModelResult) -> list[Line]:
         )
         for s in inputs.segments
     ]
-    lines.append(Line("Total growth", hist.total_growth, proj.total_growth, fmt="pct"))
+    if not single:
+        lines.append(Line("Total growth", hist.total_growth, proj.total_growth, fmt="pct"))
     return lines
 
 
@@ -750,13 +791,14 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
         )
 
     with right:
+        # Two-line category names: one-line ones get tilted by Plotly at about 1200px.
         steps = [
-            ("PV of UFCF", "relative", d.sum_pv_ufcf),
-            ("PV of TV", "relative", d.pv_terminal_value),
-            ("Enterprise value", "total", d.enterprise_value),
+            ("PV of<br>UFCF", "relative", d.sum_pv_ufcf),
+            ("PV of<br>TV", "relative", d.pv_terminal_value),
+            ("Enterprise<br>value", "total", d.enterprise_value),
             ("Cash", "relative", b.cash),
             ("Debt", "relative", -b.debt),  # sign only sets the bar's direction
-            ("Equity value", "total", d.equity_value),
+            ("Equity<br>value", "total", d.equity_value),
         ]
         labels = [_money(v) for _, _, v in steps]
         fig = go.Figure(
@@ -768,7 +810,8 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
                 y=[v if m == "relative" else 0 for _, m, v in steps],
                 text=labels,
                 textposition="outside",
-                hovertemplate="%{x}: $%{text}M<extra></extra>",
+                hovertext=[s[0].replace("<br>", " ") for s in steps],
+                hovertemplate="%{hovertext}: $%{text}M<extra></extra>",
                 increasing={"marker": {"color": INCREASE_COLOR}},
                 decreasing={"marker": {"color": DECREASE_COLOR}},
                 totals={"marker": {"color": TOTAL_COLOR}},
@@ -781,6 +824,7 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
             showlegend=False,
             margin={"t": 50, "b": 20, "l": 10, "r": 10},
             yaxis={"tickformat": ",.0f", "rangemode": "tozero"},
+            xaxis={"tickangle": 0},
         )
         st.plotly_chart(fig, width="stretch")
         st.caption(f"Equity = EV + cash − debt. Implied price = equity ÷ {company.shares_label.lower()}.")
@@ -861,7 +905,7 @@ def current_company() -> CompanyData:
     company changes every input is cleared first. Otherwise a new company would silently
     inherit the previous one's numbers.
     """
-    company = st.session_state.get(COMPANY_STATE_KEY) or apple_company()
+    company = _shown_company()
     if st.session_state.get(LOADED_COMPANY_STATE_KEY) != company.key:
         _clear_inputs()
         st.session_state[LOADED_COMPANY_STATE_KEY] = company.key
@@ -911,6 +955,7 @@ def main() -> None:
         f"(ended {company.defaults.last_fiscal_year_end:%d %b %Y}). $M unless stated. "
         f"Data: {company.data_source}."
     )
+    render_load_error_banner()
     try:
         inputs = build_model_inputs(raw, company)
         result = run_model(inputs)

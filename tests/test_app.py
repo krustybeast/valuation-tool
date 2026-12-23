@@ -16,6 +16,16 @@ APP_PATH = str(Path(__file__).resolve().parents[1] / "app.py")
 TIMEOUT_SECONDS = 30  # first run imports pandas/streamlit; generous to avoid flaky CI
 
 
+def _w(at: AppTest, name: str) -> str:
+    """A sidebar input's key in the app's current generation (see app.widget_key)."""
+    import app
+    try:
+        generation = at.session_state[app.GENERATION_KEY]
+    except KeyError:
+        generation = 0
+    return f"{name}{app.WIDGET_KEY_SEPARATOR}{generation}"
+
+
 def _run(**changes) -> AppTest:
     at = AppTest.from_file(APP_PATH, default_timeout=TIMEOUT_SECONDS).run()
     for change in changes.values():
@@ -44,7 +54,7 @@ def test_headline_ev_is_compact_and_labels_short():
     ev = next(m for m in at.metric if m.label == "Enterprise value")
     assert ev.value == "$3.06T"
     labels = {m.label for m in at.metric}
-    assert {"TV % of EV", "Terminal EV/EBITDA"} <= labels
+    assert {"TV % of EV", "TV / EBITDA"} <= labels
 
 
 @pytest.mark.parametrize("millions, shown", [
@@ -62,30 +72,30 @@ def test_compact_money(millions, shown):
 
 
 def test_mid_year_toggle():
-    at = _run(mid=lambda a: a.toggle(key="mid_year").set_value(True))
+    at = _run(mid=lambda a: a.toggle(key=_w(a, "mid_year")).set_value(True))
     assert _price(at) == pytest.approx(apple.EXPECTED_IMPLIED_PRICE_MID_YEAR, abs=0.005)
 
 
 def test_template_mode():
-    at = _run(tmpl=lambda a: a.checkbox(key="template_mode").check())
+    at = _run(tmpl=lambda a: a.checkbox(key=_w(a, "template_mode")).check())
     assert _price(at) == pytest.approx(apple.EXPECTED_IMPLIED_PRICE_TEMPLATE_MODE, abs=0.005)
     assert any(m.label == "WACC (template override)" for m in at.metric)
 
 
 def test_sbc_addback_off_lowers_price():
-    at = _run(sbc=lambda a: a.toggle(key="sbc_addback").set_value(False))
+    at = _run(sbc=lambda a: a.toggle(key=_w(a, "sbc_addback")).set_value(False))
     assert _price(at) < apple.EXPECTED_IMPLIED_PRICE
 
 
 def test_scenario_selector_reaches_model():
     # iPhone (segment 0) from Upside to Base: lower growth → lower price.
-    at = _run(iphone=lambda a: a.radio(key="growth_0_selected").set_value(2))
+    at = _run(iphone=lambda a: a.radio(key=_w(a, "growth_0_selected")).set_value(2))
     assert _price(at) < apple.EXPECTED_IMPLIED_PRICE
 
 
 def test_invalid_input_shows_error_not_crash():
     # g = 9% ≥ WACC 8.76%: the engine rejects it; the app shows an error and no stale price.
-    at = _run(g=lambda a: a.number_input(key="terminal_growth").set_value(9.0))
+    at = _run(g=lambda a: a.number_input(key=_w(a, "terminal_growth")).set_value(9.0))
     assert at.error
     assert "terminal growth" in at.error[0].value
     assert not any(m.label == "Implied share price" for m in at.metric)
@@ -111,14 +121,14 @@ def _bridge_index(at: AppTest) -> list[str]:
 def test_apple_shares_labelled_basic():
     # The template's 14,681m is a basic count: labelled as such, number unchanged.
     at = _run()
-    assert at.number_input(key="shares").label == "Basic shares (millions)"
-    assert at.number_input(key="shares").value == apple.DILUTED_SHARES
+    assert at.number_input(key=_w(at, "shares")).label == "Basic shares (millions)"
+    assert at.number_input(key=_w(at, "shares")).value == apple.DILUTED_SHARES
     assert "÷ Basic shares (m)" in _bridge_index(at)
 
 
 def test_other_company_shares_labelled_diluted():
     at = _run_other()
-    assert at.number_input(key="shares").label == "Diluted shares (millions)"
+    assert at.number_input(key=_w(at, "shares")).label == "Diluted shares (millions)"
     assert "÷ Diluted shares (m)" in _bridge_index(at)
 
 
@@ -131,10 +141,10 @@ def test_other_company_renders_from_its_own_data():
     assert at.title[0].value.startswith("Other Co. (OTHR)")
     # One segment → one growth expander; no template → no template-mode checkbox.
     assert [e.label for e in at.expander][0] == SEGMENT_NAME
-    assert not any(r.key == "growth_1_selected" for r in at.radio)
-    assert not any(c.key == "template_mode" for c in at.checkbox)
+    assert not any(r.key.startswith("growth_1_selected__g") for r in at.radio)
+    assert not any(c.key.startswith("template_mode__g") for c in at.checkbox)
     # Defaults come from the company (2.5% terminal growth, not Apple's 3%).
-    assert at.number_input(key="terminal_growth").value == pytest.approx(2.5)
+    assert at.number_input(key=_w(at, "terminal_growth")).value == pytest.approx(2.5)
     expected = run_model(other_company().defaults).dcf.implied_price
     assert _price(at) == pytest.approx(expected, abs=0.005)
     # Tables use the company's years: 4 actuals.
@@ -148,20 +158,20 @@ def test_changing_company_resets_inputs():
     import app
     from tests.fixtures.other_company import other_company
 
-    at = _run(mid=lambda a: a.toggle(key="mid_year").set_value(True))
-    assert at.toggle(key="mid_year").value
+    at = _run(mid=lambda a: a.toggle(key=_w(a, "mid_year")).set_value(True))
+    assert at.toggle(key=_w(at, "mid_year")).value
     at.session_state[app.COMPANY_STATE_KEY] = other_company()
     at.run()
     assert not at.exception, at.exception
-    assert not at.toggle(key="mid_year").value  # back to the new company's default
-    assert at.number_input(key="terminal_growth").value == pytest.approx(2.5)
+    assert not at.toggle(key=_w(at, "mid_year")).value  # back to the new company's default
+    assert at.number_input(key=_w(at, "terminal_growth")).value == pytest.approx(2.5)
 
 
 def test_reset_button_keeps_the_company():
     at = _run_other()
-    at.toggle(key="mid_year").set_value(True).run()
+    at.toggle(key=_w(at, "mid_year")).set_value(True).run()
     at.button[0].click().run()
-    assert not at.toggle(key="mid_year").value
+    assert not at.toggle(key=_w(at, "mid_year")).value
     assert at.title[0].value.startswith("Other Co.")
 
 
@@ -240,7 +250,7 @@ def test_sensitivity_centre_cell_equals_headline():
 
 
 def test_sensitivity_steps_from_sidebar():
-    at = _run(n=lambda a: a.number_input(key="wacc_n").set_value(2))
+    at = _run(n=lambda a: a.number_input(key=_w(a, "wacc_n")).set_value(2))
     assert at.table[0].value.shape == (5, 9)
 
 
@@ -335,7 +345,7 @@ def test_loading_a_ticker_values_it(fake_loader):
     assert fake_loader == [("ko", None)]
     from engine.model import run_model
     assert _price(at) == pytest.approx(run_model(ko.defaults).dcf.implied_price, abs=0.005)
-    assert at.number_input(key="beta").value == pytest.approx(ko.defaults.wacc_inputs.beta)
+    assert at.number_input(key=_w(at, "beta")).value == pytest.approx(ko.defaults.wacc_inputs.beta)
     assert any("Raw beta (Yahoo" in c.value for c in at.sidebar.caption)
     assert any(e.label.startswith("Data sources and checks") for e in at.expander)
     assert len(at.warning) == len(ko.warnings) + 1  # each check, plus the notice under the headline
@@ -372,16 +382,51 @@ def test_apple_example_has_no_checks_notice():
 
 def test_load_resets_inputs_to_the_new_defaults(fake_loader):
     at = _live(_run())
-    at.number_input(key="beta").set_value(2.0).run()
+    at.number_input(key=_w(at, "beta")).set_value(2.0).run()
     _load(at, "KO")
-    assert at.number_input(key="beta").value == pytest.approx(_ko_company().defaults.wacc_inputs.beta)
+    assert at.number_input(key=_w(at, "beta")).value == pytest.approx(_ko_company().defaults.wacc_inputs.beta)
 
 
 def test_load_error_shown_and_current_company_kept(fake_loader):
     at = _load(_live(_run()), "JPM")
     assert any("financial company" in e.value for e in at.sidebar.error)
+    still = "Not loaded. The page still shows Apple Inc. (AAPL); its figures are unchanged."
+    assert any(still in e.value for e in at.sidebar.error)
+    assert any(w.value == "Couldn't load JPM. " + still.removeprefix("Not loaded. ") for w in at.main.warning)
     assert "Apple Inc." in at.title[0].value
     assert _price(at) == pytest.approx(apple.EXPECTED_IMPLIED_PRICE, abs=0.005)
+
+
+def test_refused_ticker_names_the_live_company_still_shown(fake_loader):
+    at = _load(_load(_live(_run()), "KO"), "JPM")
+    assert any("The page still shows COCA COLA CO (KO)" in e.value for e in at.sidebar.error)
+    assert at.title[0].value.startswith("COCA COLA CO (KO)")
+
+
+def test_single_segment_has_no_duplicate_total_rows():
+    import app
+    from engine.model import run_model
+
+    ko = _ko_company()
+    labels = [line.label for line in app.revenue_lines(ko.defaults, run_model(ko.defaults))]
+    assert labels == ["Total revenue", "Total revenue growth"]
+
+
+def test_multi_segment_keeps_total_rows(model):
+    import app
+
+    labels = [line.label for line in app.revenue_lines(*model)]
+    assert "Total net sales" in labels and "Total growth" in labels
+
+
+def test_tables_show_blank_not_none_for_missing_cells():
+    at = _run()
+    revenue = next(df.value for df in at.dataframe if "iPhone growth" in df.value.index)
+    first_year = revenue.columns[0]
+    assert revenue.loc["iPhone growth", first_year] == ""  # no prior year to grow from
+    for df in at.dataframe:
+        cells = df.value.astype(str).to_numpy().ravel()
+        assert not any(c in ("None", "nan", "NaN") for c in cells), list(df.value.index)[:3]
 
 
 def test_switching_back_to_apple_and_to_live_again(fake_loader):

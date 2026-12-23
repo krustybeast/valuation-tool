@@ -41,6 +41,11 @@ Then choose "Live ticker" in the sidebar, type a ticker and press Load. Banks, i
 ```bash
 .venv/bin/pytest          # offline: recorded SEC data and fake Yahoo responses
 .venv/bin/pytest --live   # also hits SEC and Yahoo (needs .env)
+
+# Browser test (dev only): drives the app in Chromium, offline on recorded data
+.venv/bin/pip install -r requirements-dev.txt
+.venv/bin/playwright install chromium   # or skip this if Google Chrome is installed
+.venv/bin/pytest --browser
 ```
 
 The engine tests check every module against the check values in [docs/methodology.md](docs/methodology.md). The app tests (Streamlit `AppTest`, headless) check that the page shows the same values and that each toggle reaches the model.
