@@ -1,20 +1,10 @@
-> **🚧 Work in progress.** The DCF engine, interactive app and live ticker loading are complete and tested. Trading comps are being built now; a football field chart, Excel export and a hosted version are next.
-
-## Status
-
-| Phase | What | Status |
-|---|---|---|
-| 1 | DCF engine (revenue → operating → cash flow → WACC → DCF → sensitivity) | ✅ Done |
-| 2 | Interactive Streamlit app (inputs, bridge, projection tables, sensitivity grid) | ✅ Done |
-| 3 | Live data for any US ticker (SEC EDGAR + Yahoo Finance) | ✅ Done |
-| 4 | Trading comps (peer multiples, implied price range) | 🔨 In progress |
-| 5 | Football field chart, Excel export, hosted demo | ⏳ Planned |
-
 # Valuation Tool
 
 A Streamlit app that values a public company the way investment bankers do: an unlevered free cash flow DCF built by revenue segment, with per-line Upside / Base / Downside scenarios, a WACC build, an EV → equity bridge and a WACC × terminal growth sensitivity grid. Apple is pre-loaded from the template; any US-listed ticker loads live from SEC EDGAR (financials) and Yahoo Finance (price, beta, 10-year Treasury), with default assumptions set from its history. Every assumption is editable and the outputs recalculate on each change.
 
-Trading comps and a football field chart are planned (see CLAUDE.md, "Build phases").
+<!-- Screenshot: add an image of the app here, e.g. ![Valuation Tool](docs/screenshot.png) -->
+
+**Live demo:** _link coming soon_
 
 ## Run it
 
@@ -72,3 +62,17 @@ The full list is in methodology.md, "Summary: engine deviations from the templat
 | `tests/` | pytest suite. `tests/fixtures/apple_template.py` holds the expected values. |
 
 Units are $M for financials, millions for share counts and dollars per share.
+
+## Limitations
+
+- **One revenue segment for live tickers.** Apple is built by segment from the template; any other ticker projects total revenue as a single segment.
+- **Default assumptions are mechanical.** Growth, margins, capex and the rest are set from reported history by fixed rules (see methodology.md, "Default assumptions"). They are a starting point to edit, not a forecast.
+- **No banks, insurers or REITs.** An unlevered DCF doesn't fit companies whose debt is part of operations, so financial companies (SIC 6000–6799) are rejected.
+
+## Credits
+
+The DCF structure and the Apple example follow a published Apple DCF modeling template ("(Main) DCF Modeling — Apple example"), used as a reference. The engine reimplements its logic and corrects the errors listed above.
+
+## Possible extensions
+
+Trading comps in the app (`engine/comps.py` is built and tested but not connected to the UI), and a football field chart.
