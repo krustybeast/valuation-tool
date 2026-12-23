@@ -11,7 +11,8 @@ Chains the engine modules in model order, calling each one exactly once:
 
 This module does **no valuation maths of its own**. It exists so the chain lives in
 one place: the UI calls run_model() instead of wiring the modules together itself
-("calculate each quantity once", CLAUDE.md).
+(each quantity is calculated once: the template's biggest integrity flaw was
+computing the same figure in two places).
 
 Two wiring decisions, both from methodology.md:
 - **Template mode** (§10): `wacc_override` replaces the computed WACC in the DCF

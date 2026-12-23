@@ -52,7 +52,7 @@ from data.apple_example import (  # noqa: F401  (re-exported inputs)
     apple_wacc_inputs,
 )
 
-# --- Tolerances (CLAUDE.md "Testing") ---------------------------------------
+# --- Tolerances (methodology.md §3 "Testing tolerance") --------------------
 TOLERANCE_MILLIONS = 1  # ±$1M on $M values (template displays whole $M)
 TOLERANCE_PCT = 0.001  # ±0.1pp on rates the template displays at 1 dp
 

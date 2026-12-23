@@ -1,6 +1,6 @@
 """Tests for engine/operating.py against methodology.md §3–5.
 
-Why some tolerances are wider than CLAUDE.md's 0.1%
+Why some tolerances are wider than the default 0.1%
 ---------------------------------------------------
 The template's Base operating-margin row (Assumptions I45–R45) and R&D % row
 (I49–R49) are pasted values with hidden decimals (e.g. 2027 OM is really
