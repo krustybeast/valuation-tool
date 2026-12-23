@@ -187,3 +187,22 @@ def test_load_company_end_to_end():
 def test_blank_ticker_rejected_before_any_request():
     with pytest.raises(CompanyLoadError, match="Enter a ticker"):
         load_company("  ")
+
+
+# --- Operating income not tagged (fixtures recorded 2026-12-23) ------------------------------
+@pytest.mark.parametrize("ticker, cik, years", [
+    ("JNJ", 200406, (2021, 2022, 2023, 2024, 2025)),  # 52/53-week years, unique labels
+    ("NKE", 320187, (2022, 2023, 2024, 2025, 2026)),
+])
+def test_untagged_operating_income_values_with_no_manual_input(ticker, cik, years):
+    facts = json.loads((FIXTURES / f"companyfacts_{ticker}.json").read_text())
+    subs = json.loads((FIXTURES / f"submissions_{ticker}.json").read_text())
+    layout = edgar.income_statement_layout((FIXTURES / f"calculation_{ticker}.xml").read_text())
+    company = build_company(edgar.parse_edgar(ticker, cik, subs, facts, layout), _market(ticker), TODAY)
+    assert company.historical_years == years
+    assert company.projection_years[0] == years[-1] + 1
+    result = run_model(company.defaults)
+    assert math.isfinite(result.dcf.implied_price) and result.dcf.implied_price > 0
+    assert any(w.startswith("Operating income") for w in company.warnings)
+    assert any(label == "History: Operating income" and text.startswith("derived")
+               for label, _, text in company.sources)

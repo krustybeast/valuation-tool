@@ -1,8 +1,9 @@
 """SEC EDGAR: reported financials for a US-listed company (Phase 3).
 
 Two layers:
-- **Fetching** (EdgarClient): SEC's JSON APIs with the User-Agent the SEC requires,
-  a throttle under its 10 requests/second limit, retries with backoff, and a disk cache.
+- **Fetching** (EdgarClient): SEC's JSON APIs (and, when operating income isn't tagged,
+  the latest 10-K's XBRL calculation linkbase) with the User-Agent the SEC requires, a
+  throttle under its 10 requests/second limit, retries with backoff, and a disk cache.
 - **Parsing** (pure functions, no network): companyfacts JSON → five fiscal years of
   income statement and cash flow lines, the latest balance sheet, and a share count.
   Tests run these on recorded JSON in tests/fixtures/edgar/.
@@ -30,6 +31,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -48,6 +50,11 @@ DEFAULT_CACHE_DIR = PROJECT_ROOT / ".cache" / "edgar"  # gitignored
 TICKERS_URL = "https://www.sec.gov/files/company_tickers.json"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik:010d}.json"
 COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik:010d}.json"
+# A filing's folder: its file list, and the XBRL calculation linkbase used to derive
+# operating income when it isn't tagged.
+FILING_INDEX_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/index.json"
+FILING_FILE_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{folder}/{name}"
+CALCULATION_FILE_SUFFIX = "_cal.xml"
 
 # SEC fair-access limit is 10 requests/second; stay at half of it.
 MIN_SECONDS_BETWEEN_REQUESTS = 0.2
@@ -58,11 +65,19 @@ RETRY_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 SECONDS_PER_HOUR = 3600
 TICKERS_CACHE_HOURS = 7 * 24  # the ticker → CIK map changes rarely
 FILINGS_CACHE_HOURS = 24  # new filings appear at most daily
+FILING_FILES_CACHE_HOURS = 30 * 24  # a filed document never changes
 
 # --- Parsing rules ----------------------------------------------------------------------
 N_HISTORICAL_YEARS = 5  # matches the template's FY21–FY25
 MIN_HISTORICAL_YEARS = 3  # fewer (a recent IPO) is too little history to set assumptions
 ANNUAL_MIN_DAYS, ANNUAL_MAX_DAYS = 350, 380  # one fiscal year, incl. 52/53-week years
+# Fallback year label when a 10-K's own fiscal year isn't usable: a year ending in the
+# first week of January is a 52/53-week year that ran over (JNJ's FY2022 ended 1 Jan 2023).
+JANUARY_RUNOVER_DAYS = 7
+# XBRL calculation linkbase (operating income fallback).
+LINKBASE_NS = "{http://www.xbrl.org/2003/linkbase}"
+XLINK_NS = "{http://www.w3.org/1999/xlink}"
+CALCULATION_MAX_DEPTH = 10  # guards against a malformed linkbase with a cycle
 ANNUAL_FORMS = frozenset({"10-K", "10-K/A"})
 BALANCE_SHEET_FORMS = frozenset({"10-K", "10-K/A", "10-Q", "10-Q/A"})
 UNITS_PER_MILLION = 1e6  # dollars → $M, shares → millions
@@ -86,9 +101,19 @@ COGS_TAGS = (
     "CostOfGoodsAndServiceExcludingDepreciationDepletionAndAmortization",
 )
 OPERATING_INCOME_TAGS = ("OperatingIncomeLoss",)
+# The "excluding acquired in-process R&D" tag comes first: a company tagging both uses the
+# plain tag for its acquired IPR&D line (Johnson & Johnson: 0 / 0 / 483 / 1,841 / 109 vs
+# R&D of ~14,000–17,000), and acquired IPR&D is a one-off outside the R&D run rate.
 RD_TAGS = (
-    "ResearchAndDevelopmentExpense",
     "ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost",
+    "ResearchAndDevelopmentExpense",
+)
+GROSS_PROFIT_TAGS = ("GrossProfit",)
+# Operating income fallback (methodology.md "Live data"): pre-tax income from continuing
+# operations, before or after equity-method income depending on the filer.
+PRETAX_INCOME_TAGS = (
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+    "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
 )
 SGA_TAGS = ("SellingGeneralAndAdministrativeExpense",)
 # Companies without a combined SG&A line (Microsoft, Alphabet) report the two parts.
@@ -109,6 +134,30 @@ CAPEX_TAGS = ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquirePr
 # For the cost-of-debt default (interest ÷ average debt). Apple stopped tagging interest
 # after FY23, so it can be missing; the default then falls back to Rf + a spread.
 INTEREST_EXPENSE_TAGS = ("InterestExpenseNonoperating", "InterestExpense", "InterestExpenseDebt")
+# Non-operating lines the operating income fallback removes from pre-tax income. Values
+# keep XBRL's signs: expenses positive, "income (expense)" lines positive when income.
+INTEREST_INCOME_TAGS = ("InvestmentIncomeInterest", "InterestIncomeOther", "InvestmentIncomeInterestAndDividend")
+NET_INTEREST_TAGS = (
+    "InterestIncomeExpenseNonoperatingNet", "InterestIncomeExpenseNet", "InterestRevenueExpenseNet",
+)
+OTHER_NONOPERATING_TAGS = ("OtherNonoperatingIncomeExpense",)
+# A total that often already includes interest (Eli Lilly's "other income (expense)"), so
+# it's used only where the 10-K's calculation shows it adding up into pre-tax income.
+TOTAL_NONOPERATING_TAGS = ("NonoperatingIncomeExpense",)
+# Honeywell tags its interest line "interest and debt expense" (interest + debt costs).
+NONOPERATING_INTEREST_EXPENSE_TAGS = INTEREST_EXPENSE_TAGS + ("InterestAndDebtExpense",)
+NONOPERATING_LINES = {
+    "interest expense": NONOPERATING_INTEREST_EXPENSE_TAGS,
+    "interest income": INTEREST_INCOME_TAGS,
+    "net interest income": NET_INTEREST_TAGS,
+    "other non-operating income": OTHER_NONOPERATING_TAGS,
+    "non-operating income (total)": TOTAL_NONOPERATING_TAGS,
+}
+# Without the 10-K's calculation: pre-tax income + interest expense − interest income −
+# other non-operating income (each line's effect on pre-tax income: −1 expense, +1 income).
+# Filers with no gross interest expense line report net interest instead (Nike).
+LITERAL_WITH_GROSS_INTEREST = {"interest expense": -1, "interest income": 1, "other non-operating income": 1}
+LITERAL_WITH_NET_INTEREST = {"net interest income": 1, "other non-operating income": 1}
 # For P/E (comps): net income attributable to the parent. us-gaap's NetIncomeLoss is
 # defined as exactly that (ProfitLoss would include minority holders' share).
 NET_INCOME_TAGS = ("NetIncomeLoss",)
@@ -185,13 +234,32 @@ CASH_COMPONENTS = {
         "MarketableSecuritiesCurrent",
         "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
         "MarketableSecurities",  # Coca-Cola: a current-asset line without "Current"
+        "DebtSecuritiesCurrent",  # NVIDIA's balance sheet line since late 2025
     ),
     "Short-term investments": ("ShortTermInvestments", "OtherShortTermInvestments"),
     "Non-current marketable securities": (
         "MarketableSecuritiesNoncurrent",
         "AvailableForSaleSecuritiesDebtSecuritiesNoncurrent",
+        "DebtSecuritiesNoncurrent",
     ),
 }
+# Broad "debt securities" tags that some filers use only in a note breaking down another
+# line. Used only when the component named here is not reported on the date, so the same
+# securities are never counted twice. (Pfizer: short-term investments 12,448 = AFS debt
+# 9,118 + held-to-maturity 1,680 + equity securities 1,650.)
+SECURITIES_TAGS_NOT_WITH = {
+    "AvailableForSaleSecuritiesDebtSecuritiesCurrent": "Short-term investments",
+    "DebtSecuritiesCurrent": "Short-term investments",
+}
+SECURITIES_COMPONENTS = (
+    "Current marketable securities", "Short-term investments", "Non-current marketable securities",
+)
+# Total available-for-sale debt securities (a note figure; NVIDIA tags it). It can include
+# securities already in cash equivalents, so it's counted only when no securities line is
+# reported AND cash equivalents are reported as 0. Otherwise it's left out with a warning.
+AFS_DEBT_TOTAL_TAGS = ("AvailableForSaleSecuritiesDebtSecurities",)
+AFS_DEBT_TOTAL_LABEL = "Available-for-sale debt securities"
+CASH_EQUIVALENTS_TAGS = ("CashEquivalentsAtCarryingValue",)
 # Operating leases are excluded: EBIT already bears the lease cost. The
 # "…AndCapitalLeaseObligations" fallbacks include finance leases, which are debt-like.
 DEBT_COMPONENTS = {
@@ -247,9 +315,13 @@ class AnnualHistory:
     SG&A (& other) = revenue − COGS − R&D − operating income. When that differs from
     reported SG&A (e.g. amortisation or restructuring lines), `sga_includes_other` is True
     and the UI should label the row "SG&A & other".
+
+    `fiscal_years` are the company's own labels (see `fiscal_year_labels`): unique and
+    consecutive, e.g. JNJ's year ending 1 Jan 2023 is FY2022.
     """
 
     fiscal_year_ends: tuple[date, ...]
+    fiscal_years: tuple[int, ...]
     revenue: tuple[float, ...]
     cogs: tuple[float, ...]
     rd: tuple[float, ...]
@@ -263,11 +335,7 @@ class AnnualHistory:
     working_capital_components: dict[str, tuple[float, ...]]  # cash impact, + = inflow
     sources: dict[str, str]  # line → tags and forms used
     warnings: tuple[str, ...]
-
-    @property
-    def fiscal_years(self) -> tuple[int, ...]:
-        """Labels: the calendar year each fiscal year ends in (Apple FY ending Sep 2025 → 2025)."""
-        return tuple(d.year for d in self.fiscal_year_ends)
+    operating_income_derived: bool = False  # True when OperatingIncomeLoss isn't used
 
 
 @dataclass(frozen=True)
@@ -278,6 +346,7 @@ class BalanceSheet:
     sources: dict[str, str]
     # Same date; NOT in cash or debt (EV excludes it, as the DCF bridge does). Comps only.
     minority_interest: float = 0.0
+    warnings: tuple[str, ...] = ()
 
     @property
     def cash(self) -> float:
@@ -328,6 +397,18 @@ class LtmFigures:
     def ebitda(self) -> float:
         """Operating income + D&A, as in the DCF's implied exit multiple (§12)."""
         return self.operating_income + self.da
+
+
+@dataclass(frozen=True)
+class IncomeStatementLayout:
+    """How a 10-K's income statement adds non-operating lines into pre-tax income, read
+    from the filing's XBRL calculation linkbase. Operating income = pre-tax income − Σ
+    effect × line, so each line is removed exactly once, with the filer's own sign."""
+
+    effects: dict[str, float]  # NONOPERATING_LINES label → +1 (adds to pre-tax income) / −1
+    concepts: dict[str, str]  # label → the us-gaap tag the 10-K used
+    company_lines: tuple[str, ...]  # company-specific lines (not in companyfacts), kept in EBIT
+    source: str = ""  # which filing
 
 
 @dataclass(frozen=True)
@@ -442,10 +523,48 @@ def fiscal_year_ends(revenue: Mapping[date, Fact], n_years: int, through: date |
     return run
 
 
+def _runover_label(end: date) -> int:
+    """The calendar year a fiscal year ends in, or the year before for one ending in the
+    first week of January (a 52/53-week year that ran over)."""
+    return end.year - 1 if end.month == 1 and end.day <= JANUARY_RUNOVER_DAYS else end.year
+
+
+def fiscal_year_labels(us_gaap: Mapping, ends: Sequence[date]) -> tuple[int, ...]:
+    """Each fiscal year's label, as the company names it: the `fy` of the 10-K that first
+    reported the year (its own annual report; later 10-Ks repeat it under their own `fy`).
+
+    Companies differ, so no date rule fits all: Home Depot calls the year ending
+    2 Feb 2025 fiscal 2024, Walmart calls the year ending 31 Jan 2025 fiscal 2025.
+    Used only if every label is the end year or the one before and the labels run
+    consecutively; otherwise all labels count back from the last year's
+    `_runover_label`, so they are always unique and consecutive.
+    """
+    own: list[int | None] = []
+    for end in ends:
+        reported = [
+            f for tag in REVENUE_TAGS for f in _annual_raw(us_gaap, tag)
+            if f["end"] == end.isoformat() and f.get("fp") == "FY"
+        ]
+        first = min(reported, key=lambda f: f["filed"], default=None)
+        fy = first.get("fy") if first else None
+        own.append(fy if isinstance(fy, int) and fy in (end.year - 1, end.year) else None)
+    if None not in own and all(b == a + 1 for a, b in zip(own, own[1:])):
+        return tuple(own)
+    last = _runover_label(ends[-1])
+    return tuple(range(last - len(ends) + 1, last + 1))
+
+
 def annual_history(
-    us_gaap: Mapping, n_years: int = N_HISTORICAL_YEARS, through: date | None = None
+    us_gaap: Mapping,
+    n_years: int = N_HISTORICAL_YEARS,
+    through: date | None = None,
+    layout: IncomeStatementLayout | None = None,
 ) -> AnnualHistory:
-    """The last `n_years` fiscal years (ending on or before `through`, if given)."""
+    """The last `n_years` fiscal years (ending on or before `through`, if given).
+
+    `layout` (from the latest 10-K's calculation linkbase) is used only if operating
+    income has to be derived.
+    """
     revenue_facts = annual_facts(us_gaap, REVENUE_TAGS)
     ends = fiscal_year_ends(revenue_facts, n_years, through)
     if not ends:
@@ -458,6 +577,8 @@ def annual_history(
             f"{MIN_HISTORICAL_YEARS} are needed to set assumptions."
         )
 
+    labels = fiscal_year_labels(us_gaap, ends)
+    fy = dict(zip(ends, labels))
     sources: dict[str, str] = {}
     warnings: list[str] = []
 
@@ -466,7 +587,7 @@ def annual_history(
         facts = annual_facts(us_gaap, tags) if facts is None else facts
         missing = [e for e in ends if e not in facts]
         if missing:
-            years = ", ".join(f"FY{e.year}" for e in missing)
+            years = ", ".join(f"FY{fy[e]}" for e in missing)
             if required:
                 raise EdgarError(f"No {label} reported for {years} (tags tried: {', '.join(tags)}).")
             warnings.append(f"{label}: not reported for {years}; set to 0.")
@@ -476,7 +597,17 @@ def annual_history(
         return tuple(abs(v) for v in values) if absolute else values
 
     revenue = line("Revenue", REVENUE_TAGS, required=True, facts=revenue_facts)
-    operating_income = line("Operating income", OPERATING_INCOME_TAGS, required=True)
+    reported_oi = annual_facts(us_gaap, OPERATING_INCOME_TAGS)
+    derived = not all(e in reported_oi for e in ends)
+    if derived:
+        operating_income, oi_source, oi_warning = derive_operating_income(
+            us_gaap, ends, labels, revenue, layout
+        )
+        sources["Operating income"] = oi_source
+        warnings.append(oi_warning)
+    else:
+        operating_income = line("Operating income", OPERATING_INCOME_TAGS, required=True,
+                                facts=reported_oi)
     cogs = line("COGS", COGS_TAGS, required=False)
     rd = line("R&D", RD_TAGS, required=False)
     taxes = line("Taxes", TAX_TAGS, required=False)
@@ -515,6 +646,7 @@ def annual_history(
 
     return AnnualHistory(
         fiscal_year_ends=tuple(ends),
+        fiscal_years=labels,
         revenue=revenue,
         cogs=cogs,
         rd=rd,
@@ -528,6 +660,128 @@ def annual_history(
         working_capital_components=wc,
         sources=sources,
         warnings=tuple(warnings),
+        operating_income_derived=derived,
+    )
+
+
+def _effect_terms(effects: Mapping[str, float]) -> str:
+    """'+ interest expense − interest income …': what pre-tax income is adjusted by."""
+    return " ".join(f"{'+' if w < 0 else '−'} {label}" for label, w in effects.items())
+
+
+def derive_operating_income(
+    us_gaap: Mapping,
+    ends: Sequence[date],
+    labels: Sequence[int],
+    revenue: Sequence[float],
+    layout: IncomeStatementLayout | None,
+) -> tuple[tuple[float, ...], str, str]:
+    """Operating income when OperatingIncomeLoss isn't reported for every year.
+
+    Every year is derived the same way (never a mix of reported and derived years), so
+    margins stay comparable. Methods, first that covers every year:
+    1. Pre-tax income − non-operating lines. With `layout`, exactly the lines and signs
+       in the 10-K's income statement calculation. Without it, pre-tax income + interest
+       expense − interest income − other non-operating income (or − net interest income
+       where no gross interest expense is tagged), each where tagged.
+    2. Gross profit (or revenue − COGS) − SG&A − R&D.
+    Returns (values, source, warning). Raises EdgarError if neither method works.
+    """
+    fy = dict(zip(ends, labels))
+    pretax = annual_facts(us_gaap, PRETAX_INCOME_TAGS)
+    lines = {label: annual_facts(us_gaap, tags) for label, tags in NONOPERATING_LINES.items()}
+    reported = annual_facts(us_gaap, OPERATING_INCOME_TAGS)
+    have = [e for e in ends if e in reported]
+    if have:
+        tagged = (f"us-gaap:OperatingIncomeLoss is reported for {len(have)} of {len(ends)} years "
+                  f"({', '.join(f'FY{fy[e]}' for e in have)}), so every year is derived the same way "
+                  "to keep margins comparable")
+    else:
+        tagged = "not tagged (no us-gaap:OperatingIncomeLoss)"
+
+    def compare(values: Sequence[float]) -> str:
+        pairs = [f"FY{fy[e]} {v:,.0f} vs {reported[e].value:,.0f}"
+                 for e, v in zip(ends, values) if e in reported]
+        return f" Derived vs reported: {'; '.join(pairs)}." if pairs else ""
+
+    # 1. Pre-tax income − non-operating lines.
+    if all(e in pretax for e in ends):
+        if layout is not None:
+            effects_by_year = [dict(layout.effects) for _ in ends]
+        else:
+            effects_by_year = [
+                LITERAL_WITH_GROSS_INTEREST if e in lines["interest expense"]
+                else LITERAL_WITH_NET_INTEREST if e in lines["net interest income"]
+                else None
+                for e in ends
+            ]
+        if None not in effects_by_year:
+            values, not_reported, used = [], [], [pretax[e] for e in ends]
+            for e, effects in zip(ends, effects_by_year):
+                removed = 0.0
+                for label, w in effects.items():
+                    fact = lines[label].get(e)
+                    if fact is None:
+                        not_reported.append(f"{label} FY{fy[e]}")
+                        continue
+                    removed += w * fact.value
+                    used.append(fact)
+                values.append(pretax[e].value - removed)
+            last = ends[-1]
+            contributions = [  # each line's signed effect on EBIT: −effect × value
+                -w * lines[label][last].value
+                for label, w in effects_by_year[-1].items() if last in lines[label]
+            ]
+            arithmetic = " ".join(
+                [f"{pretax[last].value:,.0f}"]
+                + [f"{'+' if c >= 0 else '−'} {abs(c):,.0f}" for c in contributions]
+            )
+            terms = _effect_terms(effects_by_year[-1])
+            if layout is not None:
+                how = (f"pre-tax income {terms}: the non-operating lines and signs of the income "
+                       f"statement calculation in the {layout.source or 'latest 10-K'}")
+                if layout.company_lines:
+                    how += (f"; company-specific lines stay in EBIT: "
+                            f"{', '.join(layout.company_lines)}")
+            else:
+                variants = sorted({_effect_terms(x) for x in effects_by_year})
+                how = (f"pre-tax income {' / '.join(variants)}, where tagged. The 10-K's calculation "
+                       "linkbase wasn't available, so if the company reports interest inside "
+                       "\"other (income) expense\", interest may be counted twice")
+            gaps = f" Not reported, counted as 0: {', '.join(not_reported)}." if not_reported else ""
+            source = (f"derived: {how}. FY{fy[last]}: {arithmetic} = {values[-1]:,.0f}. "
+                      f"{_source(used)}.{gaps}")
+            warning = (f"Operating income: {tagged}. Derived as {how}. Check it against the "
+                       f"10-K income statement.{gaps}{compare(values)}")
+            return tuple(values), source, warning
+
+    # 2. Gross profit − SG&A − R&D.
+    gross = annual_facts(us_gaap, GROSS_PROFIT_TAGS)
+    cogs = annual_facts(us_gaap, COGS_TAGS)
+    rd = annual_facts(us_gaap, RD_TAGS)
+    sga, sga_source = _reported_sga(us_gaap, ends)
+    if all(e in gross or e in cogs for e in ends) and None not in sga:
+        values, used = [], []
+        for e, rev, s in zip(ends, revenue, sga):
+            gp = gross[e].value if e in gross else rev - cogs[e].value
+            used.append(gross[e] if e in gross else cogs[e])
+            if e in rd:
+                used.append(rd[e])
+            values.append(gp - s - (rd[e].value if e in rd else 0.0))
+        how = ("gross profit (or revenue − COGS) − SG&A − R&D. No pre-tax income and interest "
+               "lines to work from; other operating lines (restructuring, amortisation, "
+               "impairments) are left out, so EBIT may be overstated")
+        source = (f"derived: {how}. FY{fy[ends[-1]]}: {values[-1]:,.0f}. {_source(used)}; "
+                  f"SG&A: {sga_source}.")
+        warning = (f"Operating income: {tagged}. Derived as {how}. Check it against the 10-K "
+                   f"income statement.{compare(values)}")
+        return tuple(values), source, warning
+
+    missing = [f"FY{fy[e]}" for e in ends if e not in reported]
+    raise EdgarError(
+        f"No Operating income reported for {', '.join(missing)}, and it can't be derived: "
+        "the filings tag neither pre-tax income with interest lines nor gross profit, "
+        "SG&A and R&D for every year."
     )
 
 
@@ -644,6 +898,8 @@ def balance_sheet(us_gaap: Mapping, on_or_before: date | None = None) -> Balance
     as_of = max(dates)
 
     sources: dict[str, str] = {}
+    used: dict[str, Fact] = {}
+    warnings: list[str] = []
 
     def read(components: Mapping[str, Sequence[str]]) -> dict[str, float]:
         values = {}
@@ -651,6 +907,8 @@ def balance_sheet(us_gaap: Mapping, on_or_before: date | None = None) -> Balance
             fact = instant_facts(us_gaap, tags).get(as_of)
             values[label] = fact.value if fact else 0.0
             sources[label] = _source([fact]) if fact else "not reported (0)"
+            if fact:
+                used[label] = fact
         return values
 
     def use_total_if_parts_missing(
@@ -674,6 +932,33 @@ def balance_sheet(us_gaap: Mapping, on_or_before: date | None = None) -> Balance
         return replaced
 
     cash = read(CASH_COMPONENTS)
+    for label, fact in list(used.items()):
+        overlapping = SECURITIES_TAGS_NOT_WITH.get(fact.tag)
+        if overlapping and cash.get(overlapping):
+            cash[label] = 0.0
+            sources[label] = (
+                f"not counted: us-gaap:{fact.tag} ({fact.value:,.0f}) may be part of "
+                f"{overlapping.lower()}"
+            )
+    if not any(cash[label] for label in SECURITIES_COMPONENTS):
+        afs = instant_facts(us_gaap, AFS_DEBT_TOTAL_TAGS).get(as_of)
+        if afs and afs.value > 0:
+            equivalents = instant_facts(us_gaap, CASH_EQUIVALENTS_TAGS).get(as_of)
+            if equivalents is not None and equivalents.value == 0:
+                cash[AFS_DEBT_TOTAL_LABEL] = afs.value
+                sources[AFS_DEBT_TOTAL_LABEL] = (
+                    f"{_source([afs])}; no marketable securities line is reported and cash "
+                    "equivalents are 0, so none of it is already in cash & equivalents"
+                )
+            else:
+                warnings.append(
+                    f"Cash: {afs.value:,.0f} of available-for-sale debt securities "
+                    f"(us-gaap:AvailableForSaleSecuritiesDebtSecurities, {as_of:%d %b %Y}) not "
+                    "counted. No marketable securities line is tagged, and the filing doesn't "
+                    "say how much of that total is already in cash & equivalents, so adding it "
+                    "could double count. Check the balance sheet and add any marketable "
+                    "securities to cash by hand."
+                )
     debt = read(DEBT_COMPONENTS)
     debt = use_total_if_parts_missing(
         debt, LONG_TERM_DEBT_SPLIT, LONG_TERM_DEBT_TOTAL_LABEL, LONG_TERM_DEBT_TOTAL_TAGS
@@ -688,18 +973,22 @@ def balance_sheet(us_gaap: Mapping, on_or_before: date | None = None) -> Balance
     return BalanceSheet(
         as_of=as_of, cash_components=cash, debt_components=debt, sources=sources,
         minority_interest=minority.value if minority else 0.0,
+        warnings=tuple(warnings),
     )
 
 
 def shares_outstanding(
-    us_gaap: Mapping, dei: Mapping, fiscal_year_end: date
+    us_gaap: Mapping, dei: Mapping, fiscal_year_end: date, label: int | None = None
 ) -> tuple[SharesOutstanding, list[str]]:
-    """Latest cover-page shares + the fiscal year's dilution. Returns (shares, warnings)."""
+    """Latest cover-page shares + the fiscal year's dilution. Returns (shares, warnings).
+    `label` names the fiscal year in messages (default: the year it ends in)."""
     warnings: list[str] = []
     basic = annual_facts(us_gaap, BASIC_WEIGHTED_SHARES_TAGS, SHARES).get(fiscal_year_end)
     diluted = annual_facts(us_gaap, DILUTED_WEIGHTED_SHARES_TAGS, SHARES).get(fiscal_year_end)
     if diluted is None and basic is None:
-        raise EdgarError(f"No weighted-average share count reported for FY{fiscal_year_end.year}.")
+        raise EdgarError(
+            f"No weighted-average share count reported for FY{label or fiscal_year_end.year}."
+        )
     basic_m = basic.value if basic else diluted.value
     diluted_m = diluted.value if diluted else basic.value
     if basic is None or diluted is None:
@@ -752,8 +1041,83 @@ def check_industry(name: str, submissions: Mapping) -> tuple[int, str]:
     return sic, description
 
 
-def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mapping) -> EdgarData:
-    """Everything the model needs from EDGAR, as of the latest filings."""
+def income_statement_layout(calculation_xml: str, source: str = "") -> IncomeStatementLayout | None:
+    """The non-operating lines in a 10-K's income statement calculation (XBRL linkbase).
+
+    Finds the calculation tree that adds up to pre-tax income from revenue or gross profit
+    (the income statement; the largest such tree, so not a segment note). Walks it from
+    pre-tax income, multiplying the weights on the way down: a known non-operating line
+    is recorded with its overall effect (+1 adds to pre-tax income, −1 subtracts) and not
+    walked into, so a line inside another (Merck's interest, inside "other (income)
+    expense, net") is never counted on its own. None if no such tree is found.
+    """
+    try:
+        root = ET.fromstring(calculation_xml)
+    except ET.ParseError:
+        return None
+    line_of = {tag: label for label, tags in NONOPERATING_LINES.items() for tag in tags}
+    top_line = set(REVENUE_TAGS) | set(GROSS_PROFIT_TAGS)
+    best: tuple[int, IncomeStatementLayout] | None = None
+    for link in root.iter(f"{LINKBASE_NS}calculationLink"):
+        concept = {
+            loc.get(f"{XLINK_NS}label"): loc.get(f"{XLINK_NS}href", "").rsplit("#", 1)[-1]
+            for loc in link.iter(f"{LINKBASE_NS}loc")
+        }
+        children: dict[str, list[tuple[str, float]]] = {}
+        for arc in link.iter(f"{LINKBASE_NS}calculationArc"):
+            if arc.get("use") == "prohibited":
+                continue
+            parent, child = concept.get(arc.get(f"{XLINK_NS}from")), concept.get(arc.get(f"{XLINK_NS}to"))
+            if parent and child:
+                children.setdefault(parent, []).append((child, float(arc.get("weight", "1"))))
+        for pretax_tag in PRETAX_INCOME_TAGS:
+            start = f"us-gaap_{pretax_tag}"
+            if start not in children:
+                continue
+            effects: dict[str, float] = {}
+            concepts: dict[str, str] = {}
+            company: list[str] = []
+            seen = {"nodes": 0, "top_line": False}
+
+            def walk(node: str, weight: float, depth: int) -> None:
+                seen["nodes"] += 1
+                prefix, _, name = node.partition("_")
+                if prefix == "us-gaap" and name in line_of:
+                    label = line_of[name]
+                    effects[label] = effects.get(label, 0.0) + weight
+                    concepts[label] = name
+                    return
+                if prefix == "us-gaap" and name in top_line:
+                    seen["top_line"] = True
+                kids = children.get(node, [])
+                if not kids and prefix != "us-gaap":
+                    company.append(f"{prefix}:{name}")
+                if depth < CALCULATION_MAX_DEPTH:
+                    for child, w in kids:
+                        walk(child, weight * w, depth + 1)
+
+            walk(start, 1.0, 0)
+            if not seen["top_line"]:
+                continue  # e.g. the tax note's domestic + foreign split
+            layout = IncomeStatementLayout(
+                effects={k: v for k, v in effects.items() if v}, concepts=concepts,
+                company_lines=tuple(dict.fromkeys(company)), source=source,
+            )
+            if best is None or seen["nodes"] > best[0]:
+                best = (seen["nodes"], layout)
+    return best[1] if best else None
+
+
+def parse_edgar(
+    ticker: str,
+    cik: int,
+    submissions: Mapping,
+    companyfacts: Mapping,
+    layout: IncomeStatementLayout | None = None,
+) -> EdgarData:
+    """Everything the model needs from EDGAR, as of the latest filings. `layout` is the
+    latest 10-K's income statement calculation, needed only if operating income isn't
+    tagged (load_edgar fetches it then)."""
     name = submissions.get("name") or companyfacts.get("entityName") or ticker
     sic, sic_description = check_industry(name, submissions)
     facts = companyfacts.get("facts", {})
@@ -761,10 +1125,14 @@ def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mappi
     if not us_gaap:
         raise EdgarError(f"{name} has no US GAAP financial data in EDGAR (IFRS filers aren't supported).")
 
-    history = annual_history(us_gaap)
+    history = annual_history(us_gaap, layout=layout)
     sheet = balance_sheet(us_gaap)
-    shares, share_warnings = shares_outstanding(us_gaap, dei, history.fiscal_year_ends[-1])
-    interest, year_end_debt, debt_sources = cost_of_debt_inputs(us_gaap, history.fiscal_year_ends)
+    shares, share_warnings = shares_outstanding(
+        us_gaap, dei, history.fiscal_year_ends[-1], label=history.fiscal_years[-1]
+    )
+    interest, year_end_debt, debt_sources = cost_of_debt_inputs(
+        us_gaap, history.fiscal_year_ends, labels=history.fiscal_years
+    )
     # LTM is for the comps only: if it can't be built, the DCF still loads.
     ltm_warnings: tuple[str, ...] = ()
     try:
@@ -780,7 +1148,7 @@ def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mappi
         history=history,
         balance_sheet=sheet,
         shares=shares,
-        warnings=history.warnings + tuple(share_warnings) + ltm_warnings,
+        warnings=history.warnings + sheet.warnings + tuple(share_warnings) + ltm_warnings,
         interest_expense=interest,
         fiscal_year_end_debt=year_end_debt,
         cost_of_debt_sources=debt_sources,
@@ -789,16 +1157,18 @@ def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mappi
 
 
 def cost_of_debt_inputs(
-    us_gaap: Mapping, fiscal_year_ends: Sequence[date]
+    us_gaap: Mapping, fiscal_year_ends: Sequence[date], labels: Sequence[int] | None = None
 ) -> tuple[float | None, tuple[float, ...], dict[str, str]]:
-    """(latest FY interest expense, debt at the last two FY ends, sources).
+    """(latest FY interest expense, debt at the last two FY ends, sources). `labels`
+    name the fiscal years in the sources (default: the years they end in).
 
     Debt at a fiscal year end uses the balance sheet rules above, read on exactly that
     date (the 10-K's own balance sheet), so it matches the year the interest is for.
     """
     last = fiscal_year_ends[-1]
+    names = list(labels) if labels else [e.year for e in fiscal_year_ends]
     fact = annual_facts(us_gaap, INTEREST_EXPENSE_TAGS).get(last)
-    sources = {"Interest expense": _source([fact]) if fact else f"not reported for FY{last.year}"}
+    sources = {"Interest expense": _source([fact]) if fact else f"not reported for FY{names[-1]}"}
     debts = []
     for end in fiscal_year_ends[-2:]:
         try:
@@ -811,7 +1181,7 @@ def cost_of_debt_inputs(
     if len(debts) != 2:
         debts = []
     sources["Average debt"] = (
-        f"debt at FY{fiscal_year_ends[-2].year} and FY{last.year} year ends (10-K balance sheets)"
+        f"debt at FY{names[-2]} and FY{names[-1]} year ends (10-K balance sheets)"
         if debts else "not available"
     )
     return (abs(fact.value) if fact else None), tuple(debts), sources
@@ -908,13 +1278,14 @@ def ltm_figures(us_gaap: Mapping, through: date | None = None) -> LtmFigures:
     if not fy_ends:
         raise EdgarError("no annual (10-K) revenue to build an LTM from")
     last_fy = fy_ends[-1]
+    last_label = fiscal_year_labels(us_gaap, fy_ends)[-1]
     filing = _latest_quarterly_filing(us_gaap, fy_ends, through)
     sources: dict[str, str] = {}
     warnings: list[str] = []
     prior_ytd_end: dict[str, date] = {}  # line → where its prior-year YTD ends
 
     def fy_only(label: str, fy: Fact) -> float:
-        sources[label] = f"FY{last_fy.year} {fy.value:,.0f}; {_source([fy])}"
+        sources[label] = f"FY{last_label} {fy.value:,.0f}; {_source([fy])}"
         return fy.value
 
     def build(label: str, fy: Fact, candidates: Sequence[Sequence[str]]) -> float | None:
@@ -928,7 +1299,7 @@ def ltm_figures(us_gaap: Mapping, through: date | None = None) -> LtmFigures:
                 value = fy.value + current - prior
                 prior_ytd_end[label] = facts[-1].end
                 sources[label] = (
-                    f"FY{last_fy.year} {fy.value:,.0f} + YTD {current:,.0f} − prior YTD "
+                    f"FY{last_label} {fy.value:,.0f} + YTD {current:,.0f} − prior YTD "
                     f"{prior:,.0f} = {value:,.0f}; {_source([fy, *facts])}"
                 )
                 return value
@@ -937,7 +1308,7 @@ def ltm_figures(us_gaap: Mapping, through: date | None = None) -> LtmFigures:
     def required(label: str, tags: Sequence[str], fy_facts: Mapping[date, Fact] | None = None) -> float:
         fy = (annual_facts(us_gaap, tags) if fy_facts is None else fy_facts).get(last_fy)
         if fy is None:
-            raise EdgarError(f"no {label} reported for FY{last_fy.year}")
+            raise EdgarError(f"no {label} reported for FY{last_label}")
         value = build(label, fy, [(fy.tag,), *((t,) for t in tags)])
         if value is None:
             raise EdgarError(
@@ -953,8 +1324,8 @@ def ltm_figures(us_gaap: Mapping, through: date | None = None) -> LtmFigures:
     da_fy = _da_facts(us_gaap, [last_fy])[0].get(last_fy)
     if da_fy is None:
         da = 0.0
-        sources["D&A"] = f"not reported for FY{last_fy.year} (0)"
-        warnings.append(f"LTM D&A: not reported for FY{last_fy.year}; set to 0, so EBITDA = EBIT.")
+        sources["D&A"] = f"not reported for FY{last_label} (0)"
+        warnings.append(f"LTM D&A: not reported for FY{last_label}; set to 0, so EBITDA = EBIT.")
     else:
         da = build("D&A", da_fy, [da_fy.tag.split("+")])  # the FY's own definition only
         if da is None:
@@ -962,17 +1333,17 @@ def ltm_figures(us_gaap: Mapping, through: date | None = None) -> LtmFigures:
             sources["D&A"] += "; last FY used (no year-to-date D&A in the 10-Q)"
             warnings.append(
                 f"LTM D&A: the 10-Q to {filing.end} doesn't report year-to-date D&A on the "
-                f"same basis as FY{last_fy.year}; used FY{last_fy.year} D&A, so LTM EBITDA = "
+                f"same basis as FY{last_label}; used FY{last_label} D&A, so LTM EBITDA = "
                 "LTM EBIT + last FY D&A."
             )
         da = abs(da)  # a positive amount, as in the annual history
 
     if filing is None:
-        period_end, basis = last_fy, f"FY{last_fy.year} (10-K)"
+        period_end, basis = last_fy, f"FY{last_label} (10-K)"
     else:
         period_end = filing.end
         basis = (
-            f"FY{last_fy.year} + YTD to {filing.end} − YTD to "
+            f"FY{last_label} + YTD to {filing.end} − YTD to "
             f"{prior_ytd_end['Revenue']} ({filing.form})"
         )
     return LtmFigures(
@@ -1028,16 +1399,24 @@ class EdgarClient:
         self._last_request: float | None = None
 
     def get_json(self, url: str, cache_name: str, max_age_hours: float) -> dict:
+        return json.loads(self._cached(url, cache_name, max_age_hours, as_json=True))
+
+    def get_text(self, url: str, cache_name: str, max_age_hours: float) -> str:
+        """A text document (e.g. a filing's XBRL linkbase), cached like JSON."""
+        return self._cached(url, cache_name, max_age_hours, as_json=False)
+
+    def _cached(self, url: str, cache_name: str, max_age_hours: float, as_json: bool) -> str:
         path = self.cache_dir / cache_name if self.cache_dir else None
         if path and path.exists() and time.time() - path.stat().st_mtime < max_age_hours * SECONDS_PER_HOUR:
-            return json.loads(path.read_text())
-        data = self._fetch(url)
+            return path.read_text()
+        data = self._fetch(url, as_json)
+        text = json.dumps(data) if as_json else data
         if path:
             path.parent.mkdir(parents=True, exist_ok=True)
             tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data))
+            tmp.write_text(text)
             tmp.replace(path)  # atomic: a crash never leaves a half-written cache file
-        return data
+        return text
 
     def _throttle(self) -> None:
         if self._last_request is not None:
@@ -1046,7 +1425,7 @@ class EdgarClient:
                 self._sleep(wait)
         self._last_request = self._clock()
 
-    def _fetch(self, url: str) -> dict:
+    def _fetch(self, url: str, as_json: bool = True) -> dict | str:
         headers = {"User-Agent": self.user_agent, "Accept-Encoding": "gzip, deflate"}
         delay, problem = BACKOFF_SECONDS, ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -1057,6 +1436,8 @@ class EdgarClient:
                 problem = f"network error ({type(err).__name__})"
             else:
                 if response.status_code == 200:
+                    if not as_json:
+                        return response.text
                     try:
                         return response.json()
                     except ValueError:
@@ -1095,4 +1476,52 @@ def load_edgar(ticker: str, client: EdgarClient | None = None) -> EdgarData:
     facts = client.get_json(
         COMPANYFACTS_URL.format(cik=cik), f"companyfacts_{cik}.json", FILINGS_CACHE_HOURS
     )
-    return parse_edgar(normalize_ticker(ticker), cik, submissions, facts)
+    us_gaap = facts.get("facts", {}).get("us-gaap", {})
+    ends = fiscal_year_ends(annual_facts(us_gaap, REVENUE_TAGS), N_HISTORICAL_YEARS, None)
+    layout = None
+    if ends and not all(e in annual_facts(us_gaap, OPERATING_INCOME_TAGS) for e in ends):
+        layout = fetch_income_statement_layout(client, cik, submissions, ends[-1])
+    return parse_edgar(normalize_ticker(ticker), cik, submissions, facts, layout)
+
+
+def annual_report_filing(submissions: Mapping, fiscal_year_end: date) -> tuple[str, str] | None:
+    """(accession number, period end) of the 10-K for `fiscal_year_end`, else the latest
+    10-K in the submissions' recent filings (listed newest first). None if there is none."""
+    recent = submissions.get("filings", {}).get("recent", {})
+    annual = [
+        (accn, period)
+        for form, accn, period in zip(
+            recent.get("form", []), recent.get("accessionNumber", []), recent.get("reportDate", [])
+        )
+        if form == "10-K"
+    ]
+    exact = next((f for f in annual if f[1] == fiscal_year_end.isoformat()), None)
+    return exact or (annual[0] if annual else None)
+
+
+def fetch_income_statement_layout(
+    client: EdgarClient, cik: int, submissions: Mapping, fiscal_year_end: date
+) -> IncomeStatementLayout | None:
+    """The latest 10-K's income statement calculation, or None if it can't be fetched or
+    read (the operating income fallback then uses the literal formula, with a warning)."""
+    filing = annual_report_filing(submissions, fiscal_year_end)
+    if filing is None:
+        return None
+    accn, period = filing
+    folder = accn.replace("-", "")
+    try:
+        index = client.get_json(
+            FILING_INDEX_URL.format(cik=cik, folder=folder), f"index_{folder}.json",
+            FILING_FILES_CACHE_HOURS,
+        )
+        names = [item.get("name", "") for item in index.get("directory", {}).get("item", [])]
+        name = next((n for n in names if n.endswith(CALCULATION_FILE_SUFFIX)), None)
+        if name is None:
+            return None
+        xml = client.get_text(
+            FILING_FILE_URL.format(cik=cik, folder=folder, name=name), f"calculation_{folder}.xml",
+            FILING_FILES_CACHE_HOURS,
+        )
+    except EdgarError:
+        return None
+    return income_statement_layout(xml, source=f"10-K for the year ended {period} ({name})")

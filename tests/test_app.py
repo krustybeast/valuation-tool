@@ -443,3 +443,24 @@ def test_price_override_passed_to_loader(fake_loader):
     at.number_input(key="loader_price").set_value(90.0)
     _load(at, "KO")
     assert fake_loader == [("KO", 90.0)]
+
+
+def test_terminal_value_table_title_sits_over_the_label_column():
+    # A long header over the narrow value column was cut off at about 1200px.
+    import app
+
+    at = _run()
+    table = next(df.value for df in at.dataframe if "Terminal growth (g)" in df.value.index)
+    assert table.index.name == app.TERMINAL_TABLE_TITLE == "Terminal value"
+    assert list(table.columns) == [app.TERMINAL_VALUE_COLUMN]
+
+
+def test_waterfall_axis_names_are_short_and_hover_names_full():
+    import json
+
+    at = _run()
+    chart = json.loads(at.get("plotly_chart")[0].proto.spec)["data"][0]
+    assert chart["x"] == ["PV of<br>UFCF", "PV of<br>TV", "EV", "Cash", "Debt", "Equity"]
+    assert chart["hovertext"] == [
+        "PV of UFCF", "PV of terminal value", "Enterprise value", "Cash", "Debt", "Equity value"]
+    assert all(len(part) <= 6 for name in chart["x"] for part in name.split("<br>"))

@@ -529,7 +529,9 @@ INPUT_COLOR = "#2370cd"  # blue = input (template convention); readable on light
 TOTAL_BACKGROUND = "rgba(128, 128, 128, 0.15)"  # subtle tint for total rows, works on both themes
 ROW_HEIGHT_PX = 35  # st.dataframe row height, used to show every row without scrolling
 CHART_HEIGHT_PX = 380
-VALUE_COLUMN_PX = 110  # bridge tables' value column: fits "3,103,432" and "Terminal value"
+VALUE_COLUMN_PX = 110  # bridge tables' value column: fits "3,103,432"
+TERMINAL_TABLE_TITLE = "Terminal value"  # header of the terminal value table's label column
+TERMINAL_VALUE_COLUMN = "Value"
 INCREASE_COLOR = "#257de0"  # diverging blue: adds to value
 DECREASE_COLOR = "#ec4647"  # diverging red: subtracts from value
 TOTAL_COLOR = "#666666"  # neutral grey for subtotals
@@ -784,33 +786,40 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
             (f"EBITDA {proj[-1]} (EBIT + D&A)", _money(d.terminal_ebitda)),
             ("Implied EV/EBITDA (TV / EBITDA)", multiple),
         ]
+        # The title goes over the wide label column; a long header over the narrow value
+        # column was cut off at about 1200px.
         st.dataframe(
-            pd.DataFrame({"Terminal value": [v for _, v in terminal]}, index=[k for k, _ in terminal]),
+            pd.DataFrame(
+                {TERMINAL_VALUE_COLUMN: [v for _, v in terminal]},
+                index=pd.Index([k for k, _ in terminal], name=TERMINAL_TABLE_TITLE),
+            ),
             width="stretch",
-            column_config={"Terminal value": st.column_config.Column(width=VALUE_COLUMN_PX)},
+            column_config={TERMINAL_VALUE_COLUMN: st.column_config.Column(width=VALUE_COLUMN_PX)},
         )
 
     with right:
-        # Two-line category names: one-line ones get tilted by Plotly at about 1200px.
+        # Short axis names, at most one short word per line: longer ones were tilted, then
+        # overlapped ("PV of TV" / "Enterprise value") at about 1100–1200px. The hover
+        # shows the full names.
         steps = [
-            ("PV of<br>UFCF", "relative", d.sum_pv_ufcf),
-            ("PV of<br>TV", "relative", d.pv_terminal_value),
-            ("Enterprise<br>value", "total", d.enterprise_value),
-            ("Cash", "relative", b.cash),
-            ("Debt", "relative", -b.debt),  # sign only sets the bar's direction
-            ("Equity<br>value", "total", d.equity_value),
+            ("PV of<br>UFCF", "PV of UFCF", "relative", d.sum_pv_ufcf),
+            ("PV of<br>TV", "PV of terminal value", "relative", d.pv_terminal_value),
+            ("EV", "Enterprise value", "total", d.enterprise_value),
+            ("Cash", "Cash", "relative", b.cash),
+            ("Debt", "Debt", "relative", -b.debt),  # sign only sets the bar's direction
+            ("Equity", "Equity value", "total", d.equity_value),
         ]
-        labels = [_money(v) for _, _, v in steps]
+        labels = [_money(v) for *_, v in steps]
         fig = go.Figure(
             go.Waterfall(
                 x=[s[0] for s in steps],
-                measure=[s[1] for s in steps],
+                measure=[s[2] for s in steps],
                 # Plotly draws "total" bars as the running sum, which equals the engine's
                 # EV and equity; the labels and hover always show the engine values.
-                y=[v if m == "relative" else 0 for _, m, v in steps],
+                y=[v if m == "relative" else 0 for *_, m, v in steps],
                 text=labels,
                 textposition="outside",
-                hovertext=[s[0].replace("<br>", " ") for s in steps],
+                hovertext=[s[1] for s in steps],
                 hovertemplate="%{hovertext}: $%{text}M<extra></extra>",
                 increasing={"marker": {"color": INCREASE_COLOR}},
                 decreasing={"marker": {"color": DECREASE_COLOR}},

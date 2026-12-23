@@ -2,7 +2,10 @@
 
 No network. tests/fixtures/edgar/ holds SEC companyfacts and submissions JSON for AAPL,
 MSFT and KO as downloaded on 2026-12-14, trimmed to the tags edgar.py reads, to 10-K/10-Q
-facts and to periods ending in 2019 or later. Apple's fixture already contains its FY2026
+facts and to periods ending in 2019 or later. JNJ, NKE, MRK and NVDA were added on
+2026-12-23 the same way (filings up to that day), keeping XBRL's `fy`/`fp` fields for the
+year labels, each with its latest 10-K's income statement calculation linkbase
+(calculation_<TICKER>.xml, trimmed to the trees that add up to pre-tax income). Apple's fixture already contains its FY2026
 10-K, so methodology.md's FY21–FY25 checks use `through=` / `on_or_before=` FY25's end.
 NetIncomeLoss and MinorityInterest (Phase 4, LTM) were added on 2026-12-19, trimmed the
 same way and limited to filings up to 2026-12-14, so they match the original snapshot.
@@ -598,8 +601,8 @@ class FakeTime:
 
 
 class FakeResponse:
-    def __init__(self, status_code, payload=None):
-        self.status_code, self._payload = status_code, payload
+    def __init__(self, status_code, payload=None, text=""):
+        self.status_code, self._payload, self.text = status_code, payload, text
 
     def json(self):
         if self._payload is None:
@@ -711,6 +714,327 @@ def test_load_edgar_end_to_end_with_recorded_responses():
     ]
 
 
+# --- Operating income not tagged: NKE, JNJ, MRK (recorded 2026-12-23) ----------------------
+NEW_CIKS = {"JNJ": 200406, "NKE": 320187, "MRK": 310158, "NVDA": 1045810}
+
+
+def _layout(ticker: str) -> edgar.IncomeStatementLayout:
+    xml = (FIXTURES / f"calculation_{ticker}.xml").read_text()
+    return edgar.income_statement_layout(xml, source=f"{ticker} 10-K")
+
+
+def _parse(ticker: str, with_layout: bool = True) -> edgar.EdgarData:
+    return edgar.parse_edgar(
+        ticker, NEW_CIKS[ticker], _submissions(ticker), _companyfacts(ticker),
+        _layout(ticker) if with_layout else None,
+    )
+
+
+def test_nike_operating_income_is_derived_from_pre_tax_income():
+    # Nike: income before taxes − net interest income − other (income) expense, net.
+    data = _parse("NKE")
+    h = data.history
+    assert h.operating_income_derived
+    assert h.operating_income == pytest.approx((6_675, 5_915, 6_311, 3_702, 3_797))
+    us_gaap = _us_gaap("NKE")
+    gross = edgar.annual_facts(us_gaap, edgar.GROSS_PROFIT_TAGS)
+    sga = edgar.annual_facts(us_gaap, edgar.SGA_TAGS)
+    # Ties to Nike's own EBIT: gross profit − total selling & administrative expense.
+    assert h.operating_income == pytest.approx(
+        tuple(gross[e].value - sga[e].value for e in h.fiscal_year_ends))
+    assert "FY2026: 3,900 − 50 − 53 = 3,797" in h.sources["Operating income"]
+    warning = next(w for w in data.warnings if w.startswith("Operating income"))
+    assert "not tagged" in warning and "Check it against the 10-K" in warning
+
+
+def test_jnj_operating_income_years_and_rd():
+    data = _parse("JNJ")
+    h = data.history
+    # 52/53-week years ending 2 Jan 2022, 1 Jan 2023, 31 Dec 2023, 29 Dec 2024, 28 Dec 2025.
+    assert h.fiscal_years == (2021, 2022, 2023, 2024, 2025)
+    assert h.operating_income == pytest.approx((19_834, 19_955, 21_207, 20_804, 25_287))
+    assert "32,581 − 1,056 + 971 − 7,209 = 25,287" in h.sources["Operating income"]
+    assert "jnj:ResearchAndDevelopmentInProcess1" in h.sources["Operating income"]
+    # R&D excluding acquired IPR&D, not the 0 / 0 / 483 / 1,841 / 109 IPR&D line.
+    assert h.rd == pytest.approx((14_277, 14_135, 15_085, 17_232, 14_665))
+    assert data.cost_of_debt_sources["Average debt"].startswith("debt at FY2024 and FY2025")
+
+
+def test_merck_interest_inside_other_income_is_not_counted_twice():
+    # Merck's "other (income) expense, net" includes interest: only it comes off.
+    h = _parse("MRK").history
+    assert h.operating_income == pytest.approx((12_538, 17_945, 2_355, 19_912, 21_218))
+    us_gaap = _us_gaap("MRK")
+    line = lambda tags: edgar.annual_facts(us_gaap, tags)[date(2025, 12, 31)].value  # noqa: E731
+    restructuring = 889  # FY2025 RestructuringCharges (not a tag the loader reads)
+    # Bottom-up from Merck's income statement: revenue − every operating line.
+    assert h.operating_income[-1] == pytest.approx(
+        line(edgar.REVENUE_TAGS) - line(edgar.COGS_TAGS) - line(edgar.SGA_TAGS)
+        - line(("ResearchAndDevelopmentExpense",)) - restructuring)
+
+
+def test_without_the_linkbase_the_literal_formula_is_used_with_a_warning():
+    data = _parse("MRK", with_layout=False)
+    # pre-tax income + interest expense − interest income − other non-operating income:
+    # for Merck this counts interest twice (22,232 vs 21,218), which the warning says.
+    assert data.history.operating_income[-1] == pytest.approx(22_232)
+    warning = next(w for w in data.warnings if w.startswith("Operating income"))
+    assert "may be counted twice" in warning
+
+
+def test_layouts_read_from_the_linkbases():
+    assert _layout("NKE").effects == {"net interest income": 1, "other non-operating income": 1}
+    assert _layout("JNJ").effects == {
+        "interest income": 1, "interest expense": -1, "other non-operating income": 1}
+    # Merck nests "other (income) expense" (weight −1) inside costs (weight −1): +1 overall.
+    assert _layout("MRK").effects == {"other non-operating income": 1}
+    assert _layout("MRK").concepts == {"other non-operating income": "OtherNonoperatingIncomeExpense"}
+
+
+def _calc_xml(*links: list[tuple[str, str, float]]) -> str:
+    """A minimal calculation linkbase: each link is a list of (parent, child, weight)."""
+    out = ['<link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" '
+           'xmlns:xlink="http://www.w3.org/1999/xlink">']
+    for arcs in links:
+        out.append('<link:calculationLink xlink:role="r">')
+        for concept in dict.fromkeys(c for arc in arcs for c in arc[:2]):
+            out.append(f'<link:loc xlink:label="{concept}" xlink:href="x.xsd#{concept}"/>')
+        for parent, child, weight in arcs:
+            out.append(f'<link:calculationArc xlink:from="{parent}" xlink:to="{child}" weight="{weight}"/>')
+        out.append("</link:calculationLink>")
+    out.append("</link:linkbase>")
+    return "".join(out)
+
+
+PRETAX = "us-gaap_" + edgar.PRETAX_INCOME_TAGS[0]
+
+
+def test_layout_picks_the_income_statement_not_a_note():
+    income_statement = [
+        (PRETAX, "us-gaap_Revenues", 1), (PRETAX, "us-gaap_CostsAndExpenses", -1),
+        ("us-gaap_CostsAndExpenses", "us-gaap_CostOfRevenue", 1),
+        ("us-gaap_CostsAndExpenses", "us-gaap_InterestExpense", 1),
+        (PRETAX, "us-gaap_OtherNonoperatingIncomeExpense", 1),
+        (PRETAX, "abc_SpecialCharge", -1),
+    ]
+    tax_note = [(PRETAX, "us-gaap_IncomeLossFromContinuingOperationsBeforeIncomeTaxesDomestic", 1)]
+    segment_note = [(PRETAX, "us-gaap_GrossProfit", 1), (PRETAX, "us-gaap_InterestExpense", -1)]
+    layout = edgar.income_statement_layout(_calc_xml(tax_note, segment_note, income_statement))
+    assert layout.effects == {"interest expense": -1, "other non-operating income": 1}
+    assert layout.company_lines == ("abc:SpecialCharge",)
+
+
+def test_layout_ignores_prohibited_arcs_and_bad_xml():
+    xml = _calc_xml([(PRETAX, "us-gaap_Revenues", 1), (PRETAX, "us-gaap_InterestExpense", -1)])
+    xml = xml.replace('weight="-1"/>', 'weight="-1" use="prohibited"/>')
+    assert edgar.income_statement_layout(xml).effects == {}
+    assert edgar.income_statement_layout("not xml") is None
+    assert edgar.income_statement_layout(_calc_xml([(PRETAX, "us-gaap_Foo", 1)])) is None
+
+
+def _no_oi_income(years=(2021, 2022, 2023), **extra) -> dict:
+    """Revenue plus the given lines, with no OperatingIncomeLoss."""
+    tags = {"Revenues": [_year(y, 100 + y - 2021, f"{y + 1}-02-01") for y in years]}
+    for tag, value in extra.items():
+        tags[tag] = [_year(y, value, f"{y + 1}-02-01") for y in years]
+    return _tax(**tags)
+
+
+def test_gross_profit_route_when_no_pre_tax_income():
+    h = edgar.annual_history(_no_oi_income(
+        GrossProfit=60, SellingGeneralAndAdministrativeExpense=30, ResearchAndDevelopmentExpense=10))
+    assert h.operating_income == (20, 20, 20)
+    assert h.operating_income_derived
+    assert "gross profit (or revenue − COGS) − SG&A − R&D" in h.sources["Operating income"]
+    assert any("may be overstated" in w for w in h.warnings)
+
+
+def test_gross_profit_route_from_revenue_less_cogs():
+    h = edgar.annual_history(_no_oi_income(
+        CostOfRevenue=40, SellingGeneralAndAdministrativeExpense=30))
+    assert h.operating_income == (30, 31, 32)  # revenue − 40 − 30, no R&D tagged
+
+
+def test_literal_formula_with_net_interest_and_missing_lines_as_zero():
+    h = edgar.annual_history(_no_oi_income(**{
+        edgar.PRETAX_INCOME_TAGS[0]: 50, "InterestIncomeExpenseNonoperatingNet": -5}))
+    assert h.operating_income == (55, 55, 55)  # 50 − (−5); other non-operating not tagged
+    assert "other non-operating income FY2021" in h.sources["Operating income"]
+
+
+def test_pre_tax_route_needs_an_interest_line_without_the_linkbase():
+    tax = _no_oi_income(**{edgar.PRETAX_INCOME_TAGS[0]: 50, "GrossProfit": 70,
+                           "SellingGeneralAndAdministrativeExpense": 10})
+    assert edgar.annual_history(tax).operating_income == (60, 60, 60)  # gross profit route
+
+
+def test_partly_tagged_operating_income_derives_every_year():
+    tax = _no_oi_income(**{edgar.PRETAX_INCOME_TAGS[0]: 50, "InterestExpense": 4})
+    tax.update(_tax(OperatingIncomeLoss=[_year(2022, 53, "2023-02-01"), _year(2023, 55, "2024-02-01")]))
+    data = edgar.annual_history(tax)
+    assert data.operating_income == (54, 54, 54)  # never a mix of 54 and 53/55
+    warning = next(w for w in data.warnings if w.startswith("Operating income"))
+    assert "reported for 2 of 3 years (FY2022, FY2023)" in warning
+    assert "Derived vs reported: FY2022 54 vs 53; FY2023 54 vs 55." in warning
+
+
+def test_layout_lines_and_signs_are_applied():
+    layout = edgar.IncomeStatementLayout(
+        effects={"other non-operating income": 1, "interest expense": -1}, concepts={},
+        company_lines=(), source="test 10-K")
+    tax = _no_oi_income(**{edgar.PRETAX_INCOME_TAGS[0]: 50, "InterestExpense": 4,
+                           "OtherNonoperatingIncomeExpense": -6, "InvestmentIncomeInterest": 3})
+    h = edgar.annual_history(tax, layout=layout)
+    assert h.operating_income == (60, 60, 60)  # 50 + 4 + 6; interest income is inside other
+    assert "FY2023: 50 + 6 + 4 = 60" in h.sources["Operating income"]
+
+
+def test_no_way_to_derive_operating_income_is_an_error():
+    with pytest.raises(EdgarError, match="can't be derived"):
+        edgar.annual_history(_no_oi_income(SellingGeneralAndAdministrativeExpense=30))
+
+
+# --- Fiscal year labels -----------------------------------------------------------------
+def _labelled(end: str, start: str, fy: int, filed: str) -> dict:
+    fact = _f(100, end, filed, start=start)
+    fact.update(fy=fy, fp="FY")
+    return fact
+
+
+def test_labels_are_the_companys_own():
+    # Home Depot names a year by the year it starts in: FY2024 ended 2 Feb 2025.
+    facts = [_labelled("2024-01-28", "2023-01-30", 2023, "2024-03-13"),
+             _labelled("2025-02-02", "2024-01-29", 2024, "2025-03-21"),
+             _labelled("2026-02-01", "2025-02-03", 2025, "2026-03-20")]
+    comparative = dict(facts[1], fy=2025, filed="2026-03-20")  # repeated in the next 10-K
+    tax = _tax(Revenues=facts + [comparative])
+    ends = [date(2024, 1, 28), date(2025, 2, 2), date(2026, 2, 1)]
+    assert edgar.fiscal_year_labels(tax, ends) == (2023, 2024, 2025)
+
+
+def test_labels_fall_back_to_unique_consecutive_years():
+    # No usable fy (as in the trimmed AAPL/MSFT/KO fixtures): count back from the last year,
+    # which ends in the first week of January, so it belongs to the year before.
+    tax = _tax(Revenues=[_f(100, "2022-01-02", "2022-02-01", start="2021-01-04"),
+                         _f(100, "2023-01-01", "2023-02-01", start="2022-01-03")])
+    assert edgar.fiscal_year_labels(tax, [date(2022, 1, 2), date(2023, 1, 1)]) == (2021, 2022)
+    # Duplicate own labels are not used.
+    dup = _tax(Revenues=[_labelled("2022-12-31", "2022-01-01", 2022, "2023-02-01"),
+                         _labelled("2023-12-31", "2023-01-01", 2022, "2024-02-01")])
+    assert edgar.fiscal_year_labels(dup, [date(2022, 12, 31), date(2023, 12, 31)]) == (2022, 2023)
+
+
+def test_nvidia_labels_and_debt_securities():
+    data = _parse("NVDA")
+    assert data.history.fiscal_years == (2022, 2023, 2024, 2025, 2026)  # year ending Jan 2026 = FY2026
+    sheet = data.balance_sheet
+    assert sheet.as_of == date(2026, 10, 25)
+    assert sheet.cash_components["Current marketable securities"] == 24_423
+    assert "DebtSecuritiesCurrent" in sheet.sources["Current marketable securities"]
+    assert sheet.cash == 29_089 + 24_423
+    assert sheet.warnings == ()
+
+
+# --- Securities: no double counting -------------------------------------------------------
+def _sheet(**tags) -> dict:
+    tax = {"CashAndCashEquivalentsAtCarryingValue": [_f(100, "2025-12-31", "2026-02-01")]}
+    tax.update({tag: [_f(value, "2025-12-31", "2026-02-01")] for tag, value in tags.items()})
+    return _tax(**tax)
+
+
+def test_debt_securities_tags_dropped_when_short_term_investments_are_reported():
+    # Pfizer: short-term investments 12,448 include AFS debt 9,118 (a note breakdown).
+    sheet = edgar.balance_sheet(_sheet(AvailableForSaleSecuritiesDebtSecuritiesCurrent=9_118,
+                                       OtherShortTermInvestments=12_448))
+    assert sheet.cash == 100 + 12_448
+    assert sheet.sources["Current marketable securities"].startswith("not counted")
+    sheet = edgar.balance_sheet(_sheet(DebtSecuritiesCurrent=50))
+    assert sheet.cash == 150  # nothing to overlap with
+
+
+def test_afs_total_used_only_when_cash_equivalents_are_zero():
+    sheet = edgar.balance_sheet(_sheet(AvailableForSaleSecuritiesDebtSecurities=40,
+                                       CashEquivalentsAtCarryingValue=0))
+    assert sheet.cash_components[edgar.AFS_DEBT_TOTAL_LABEL] == 40
+    assert sheet.cash == 140 and sheet.warnings == ()
+
+
+def test_afs_total_left_out_with_a_warning_when_overlap_is_unknown():
+    for extra in ({}, {"CashEquivalentsAtCarryingValue": 30}):
+        sheet = edgar.balance_sheet(_sheet(AvailableForSaleSecuritiesDebtSecurities=36_200, **extra))
+        assert sheet.cash == 100
+        assert edgar.AFS_DEBT_TOTAL_LABEL not in sheet.cash_components
+        assert len(sheet.warnings) == 1 and "36,200 of available-for-sale" in sheet.warnings[0]
+    # A reported securities line means the AFS total isn't needed.
+    sheet = edgar.balance_sheet(_sheet(AvailableForSaleSecuritiesDebtSecurities=40,
+                                       MarketableSecuritiesCurrent=25))
+    assert sheet.cash == 125 and sheet.warnings == ()
+
+
+def test_balance_sheet_warnings_reach_the_loaded_data():
+    tax = _minimal_income()
+    tax.update(_tax(CashAndCashEquivalentsAtCarryingValue=[_f(10, "2023-12-31", "2024-02-01")],
+                    AvailableForSaleSecuritiesDebtSecurities=[_f(7, "2023-12-31", "2024-02-01")]))
+    tax["WeightedAverageNumberOfDilutedSharesOutstanding"] = {
+        "units": {"shares": [_year(2023, 5, "2024-02-01")]}}
+    data = edgar.parse_edgar("TEST", 1, {"sic": "3571"}, {"facts": {"us-gaap": tax, "dei": {}}})
+    assert any(w.startswith("Cash: 7 of available-for-sale") for w in data.warnings)
+
+
+# --- Fetching the calculation linkbase -----------------------------------------------------
+SUBMISSIONS_WITH_FILINGS = {
+    "sic": "2834",
+    "filings": {"recent": {
+        "form": ["10-Q", "10-K", "8-K", "10-K"],
+        "accessionNumber": ["0001-26-000003", "0001-26-000002", "0001-26-000009", "0001-25-000001"],
+        "reportDate": ["2026-03-31", "2025-12-31", "2026-02-01", "2024-12-31"],
+    }},
+}
+
+
+def test_annual_report_filing_matches_the_fiscal_year():
+    assert edgar.annual_report_filing(SUBMISSIONS_WITH_FILINGS, date(2024, 12, 31)) == (
+        "0001-25-000001", "2024-12-31")
+    # No exact match: the latest 10-K.
+    assert edgar.annual_report_filing(SUBMISSIONS_WITH_FILINGS, date(2026, 12, 31))[0] == "0001-26-000002"
+    assert edgar.annual_report_filing({}, date(2025, 12, 31)) is None
+
+
+def test_fetch_layout_reads_the_filings_calculation_file():
+    index = {"directory": {"item": [{"name": "x-20251231.htm"}, {"name": "x-20251231_cal.xml"}]}}
+    session = FakeSession(FakeResponse(200, index),
+                          FakeResponse(200, text=(FIXTURES / "calculation_MRK.xml").read_text()))
+    client, _ = _client(session)
+    layout = edgar.fetch_income_statement_layout(client, 42, SUBMISSIONS_WITH_FILINGS, date(2025, 12, 31))
+    assert layout.effects == {"other non-operating income": 1}
+    assert "x-20251231_cal.xml" in layout.source
+    assert [url for url, _ in session.calls] == [
+        edgar.FILING_INDEX_URL.format(cik=42, folder="000126000002"),
+        edgar.FILING_FILE_URL.format(cik=42, folder="000126000002", name="x-20251231_cal.xml"),
+    ]
+
+
+def test_fetch_layout_failures_give_none():
+    client, _ = _client(FakeSession(FakeResponse(404)))
+    assert edgar.fetch_income_statement_layout(client, 42, SUBMISSIONS_WITH_FILINGS, date(2025, 12, 31)) is None
+    client, _ = _client(FakeSession(FakeResponse(200, {"directory": {"item": []}})))
+    assert edgar.fetch_income_statement_layout(client, 42, SUBMISSIONS_WITH_FILINGS, date(2025, 12, 31)) is None
+
+
+def test_load_edgar_fetches_the_linkbase_only_when_operating_income_is_missing():
+    tickers = {"0": {"cik_str": 310158, "ticker": "MRK", "title": "Merck & Co., Inc."}}
+    subs = dict(_submissions("MRK"), filings=SUBMISSIONS_WITH_FILINGS["filings"])
+    index = {"directory": {"item": [{"name": "mrk-20251231_cal.xml"}]}}
+    session = FakeSession(
+        FakeResponse(200, tickers), FakeResponse(200, subs), FakeResponse(200, _companyfacts("MRK")),
+        FakeResponse(200, index), FakeResponse(200, text=(FIXTURES / "calculation_MRK.xml").read_text()),
+    )
+    client, _ = _client(session)
+    data = edgar.load_edgar("MRK", client)
+    assert data.history.operating_income[-1] == pytest.approx(21_218)
+    assert len(session.calls) == 5  # KO (tagged) makes 3: see the end-to-end test above
+
+
 # --- Live (opt-in: pytest --live; needs SEC_USER_AGENT in .env) -------------------------------
 @pytest.mark.live
 def test_live_sec_apple(tmp_path):
@@ -718,3 +1042,15 @@ def test_live_sec_apple(tmp_path):
     assert data.cik == APPLE_CIK
     assert len(data.history.fiscal_years) == edgar.N_HISTORICAL_YEARS
     assert data.balance_sheet.cash > 0 and data.shares.diluted_shares > 0
+
+
+@pytest.mark.live
+def test_live_sec_jnj_and_nike_derive_operating_income(tmp_path):
+    client = EdgarClient(cache_dir=tmp_path)
+    jnj = edgar.load_edgar("JNJ", client)
+    assert jnj.history.fiscal_years[-5:] == tuple(range(jnj.history.fiscal_years[-1] - 4,
+                                                        jnj.history.fiscal_years[-1] + 1))
+    assert jnj.history.operating_income_derived
+    assert "calculation" in jnj.history.sources["Operating income"]  # the linkbase was read
+    nke = edgar.load_edgar("NKE", client)
+    assert nke.history.operating_income_derived
