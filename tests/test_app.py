@@ -39,6 +39,28 @@ def test_loads_with_corrected_headline():
     assert not at.error
 
 
+def test_headline_ev_is_compact_and_labels_short():
+    at = _run()
+    ev = next(m for m in at.metric if m.label == "Enterprise value")
+    assert ev.value == "$3.06T"
+    labels = {m.label for m in at.metric}
+    assert {"TV % of EV", "Terminal EV/EBITDA"} <= labels
+
+
+@pytest.mark.parametrize("millions, shown", [
+    (3_061_522, "$3.06T"),
+    (1_000_000, "$1.00T"),
+    (304_210, "$304.2B"),
+    (8_450, "$8.4B"),  # 8.45 rounds half to even in Python's format
+    (1_000, "$1.0B"),
+    (950, "$950M"),
+    (-12_300, "-$12.3B"),
+])
+def test_compact_money(millions, shown):
+    import app
+    assert app._compact_money(millions) == shown
+
+
 def test_mid_year_toggle():
     at = _run(mid=lambda a: a.toggle(key="mid_year").set_value(True))
     assert _price(at) == pytest.approx(apple.EXPECTED_IMPLIED_PRICE_MID_YEAR, abs=0.005)

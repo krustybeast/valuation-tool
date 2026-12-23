@@ -4,7 +4,7 @@ A Streamlit app that values a public company the way investment bankers do: an u
 
 ![The app with the built-in Apple example: sidebar assumptions, headline valuation and the EV → equity bridge](docs/screenshot.png)
 
-**Live demo:** https://YOUR-APP.streamlit.app
+**Live demo:** https://ticker-to-dcf.streamlit.app/
 
 ## What it looks like
 

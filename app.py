@@ -474,13 +474,22 @@ def render_headline(result: ModelResult, raw: RawInputs) -> None:
     bottom = st.columns(4)
     wacc_label = "WACC (template override)" if result.wacc_overridden else "WACC"
     bottom[0].metric(wacc_label, f"{result.wacc_used:.2%}")
-    bottom[1].metric("Enterprise value ($M)", f"{d.enterprise_value:,.0f}")
-    bottom[2].metric("Terminal value % of EV", f"{d.tv_pct_of_ev:.1%}")
+    # Short labels and a compact EV so the four metrics fit at about 1200px wide;
+    # the full figure and wording are in the tooltips.
+    bottom[1].metric(
+        "Enterprise value", _compact_money(d.enterprise_value),
+        help=f"${d.enterprise_value:,.0f}M",
+    )
+    bottom[2].metric(
+        "TV % of EV", f"{d.tv_pct_of_ev:.1%}",
+        help="Present value of the terminal value as a share of enterprise value",
+    )
     multiple = "n/a" if d.implied_ev_ebitda is None else f"{d.implied_ev_ebitda:.1f}x"
     bottom[3].metric(
-        "Implied terminal EV/EBITDA",
+        "Terminal EV/EBITDA",
         multiple,
-        help="TV / final-year EBITDA (EBIT + D&A). A sanity check on the Gordon growth TV.",
+        help="Implied terminal multiple: TV / final-year EBITDA (EBIT + D&A). "
+        "A sanity check on the Gordon growth TV.",
     )
 
 
@@ -489,6 +498,7 @@ INPUT_COLOR = "#2370cd"  # blue = input (template convention); readable on light
 TOTAL_BACKGROUND = "rgba(128, 128, 128, 0.15)"  # subtle tint for total rows, works on both themes
 ROW_HEIGHT_PX = 35  # st.dataframe row height, used to show every row without scrolling
 CHART_HEIGHT_PX = 380
+VALUE_COLUMN_PX = 110  # bridge tables' value column: fits "3,103,432" and "Terminal value"
 INCREASE_COLOR = "#257de0"  # diverging blue: adds to value
 DECREASE_COLOR = "#ec4647"  # diverging red: subtracts from value
 TOTAL_COLOR = "#666666"  # neutral grey for subtotals
@@ -497,6 +507,20 @@ TOTAL_COLOR = "#666666"  # neutral grey for subtotals
 def _money(v: float) -> str:
     """$M with banker's parentheses for negatives."""
     return f"({-v:,.0f})" if v < 0 else f"{v:,.0f}"
+
+
+MILLIONS_PER_TRILLION = 1_000_000
+MILLIONS_PER_BILLION = 1_000
+
+
+def _compact_money(v: float) -> str:
+    """A $M figure as $T, $B or $M for headline display (3,061,522 → $3.06T)."""
+    sign, a = ("-" if v < 0 else ""), abs(v)
+    if a >= MILLIONS_PER_TRILLION:
+        return f"{sign}${a / MILLIONS_PER_TRILLION:.2f}T"
+    if a >= MILLIONS_PER_BILLION:
+        return f"{sign}${a / MILLIONS_PER_BILLION:.1f}B"
+    return f"{sign}${a:,.0f}M"
 
 
 def _rate(v: float) -> str:
@@ -685,7 +709,8 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
     d, b = result.dcf, inputs.bridge
     proj = proj_columns(company)
     st.subheader("Enterprise value → equity value")
-    left, right = st.columns([2, 3])
+    # Equal halves: at 2:3 the tables' value columns were clipped at about 1200px wide.
+    left, right = st.columns(2)
 
     with left:
         rows = [
@@ -703,7 +728,10 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
         styled = bridge.style.apply(
             lambda col: [f"background-color: {TOTAL_BACKGROUND}" if i in totals else "" for i in col.index]
         )
-        st.dataframe(styled, width="stretch", height=ROW_HEIGHT_PX * (len(rows) + 1) + 3)
+        st.dataframe(
+            styled, width="stretch", height=ROW_HEIGHT_PX * (len(rows) + 1) + 3,
+            column_config={"$M": st.column_config.Column(width=VALUE_COLUMN_PX)},
+        )
 
         multiple = "n/a" if d.implied_ev_ebitda is None else f"{d.implied_ev_ebitda:.1f}x"
         terminal = [
@@ -717,6 +745,7 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
         st.dataframe(
             pd.DataFrame({"Terminal value": [v for _, v in terminal]}, index=[k for k, _ in terminal]),
             width="stretch",
+            column_config={"Terminal value": st.column_config.Column(width=VALUE_COLUMN_PX)},
         )
 
     with right:
