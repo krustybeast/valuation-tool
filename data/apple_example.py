@@ -222,6 +222,13 @@ CASH = 132_420
 # cover-page count from the Q1 FY26 10-Q (methodology.md §13); kept so the check values hold.
 DILUTED_SHARES = 14_681
 CURRENT_PRICE = 263.8  # $ per share
+# The app labels the share count as basic, because it is (see DILUTED_SHARES above).
+APPLE_SHARES_LABEL = "Basic shares"
+APPLE_SHARES_NOTE = (
+    "The template's figure is the basic cover-page count from the Q1 FY26 10-Q, not a "
+    "diluted count; kept as is so the template's check values hold. Adding dilution would "
+    "lower the implied price slightly."
+)
 
 
 def apple_bridge() -> EquityBridgeInputs:
@@ -286,4 +293,6 @@ def apple_company() -> CompanyData:
         projection_years=PROJECTION_YEARS,
         defaults=apple_model_inputs(),
         template_wacc=TEMPLATE_WACC,
+        shares_label=APPLE_SHARES_LABEL,
+        shares_note=APPLE_SHARES_NOTE,
     )

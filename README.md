@@ -2,9 +2,21 @@
 
 A Streamlit app that values a public company the way investment bankers do: an unlevered free cash flow DCF built by revenue segment, with per-line Upside / Base / Downside scenarios, a WACC build, an EV → equity bridge and a WACC × terminal growth sensitivity grid. Apple is pre-loaded from the template; any US-listed ticker loads live from SEC EDGAR (financials) and Yahoo Finance (price, beta, 10-year Treasury), with default assumptions set from its history. Every assumption is editable and the outputs recalculate on each change.
 
-<!-- Screenshot: add an image of the app here, e.g. ![Valuation Tool](docs/screenshot.png) -->
+![The app with the built-in Apple example: sidebar assumptions, headline valuation and the EV → equity bridge](docs/screenshot.png)
 
-**Live demo:** _link coming soon_
+**Live demo:** https://YOUR-APP.streamlit.app
+
+## What it looks like
+
+The screenshots show the built-in Apple example with an early-2026 share price ($263.80).
+
+![EV → equity bridge](docs/bridge.png)
+
+*EV → equity bridge: PV of cash flows plus PV of terminal value gives enterprise value, then add cash, subtract debt and divide by shares.*
+
+![Sensitivity grid](docs/sensitivity.png)
+
+*Sensitivity grid: implied share price across WACC and terminal growth, coloured against the current price, with the base case outlined.*
 
 ## Run it
 
@@ -67,6 +79,7 @@ Units are $M for financials, millions for share counts and dollars per share.
 
 - **One revenue segment for live tickers.** Apple is built by segment from the template; any other ticker projects total revenue as a single segment.
 - **Default assumptions are mechanical.** Growth, margins, capex and the rest are set from reported history by fixed rules (see methodology.md, "Default assumptions"). They are a starting point to edit, not a forecast.
+- **The Apple example uses basic shares.** The template's 14,681m share count is Apple's basic cover-page count, not a diluted one. It is kept so the template's check values hold, and the app labels it "Basic shares". Live tickers use diluted shares.
 - **No banks, insurers or REITs.** An unlevered DCF doesn't fit companies whose debt is part of operations, so financial companies (SIC 6000–6799) are rejected.
 
 ## Credits

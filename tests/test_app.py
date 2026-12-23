@@ -82,6 +82,24 @@ def _run_other() -> AppTest:
     return at
 
 
+def _bridge_index(at: AppTest) -> list[str]:
+    return list(next(df.value for df in at.dataframe if "Equity value" in df.value.index).index)
+
+
+def test_apple_shares_labelled_basic():
+    # The template's 14,681m is a basic count: labelled as such, number unchanged.
+    at = _run()
+    assert at.number_input(key="shares").label == "Basic shares (millions)"
+    assert at.number_input(key="shares").value == apple.DILUTED_SHARES
+    assert "÷ Basic shares (m)" in _bridge_index(at)
+
+
+def test_other_company_shares_labelled_diluted():
+    at = _run_other()
+    assert at.number_input(key="shares").label == "Diluted shares (millions)"
+    assert "÷ Diluted shares (m)" in _bridge_index(at)
+
+
 def test_other_company_renders_from_its_own_data():
     from engine.model import run_model
     from tests.fixtures.other_company import N_HIST, SEGMENT_NAME, other_company

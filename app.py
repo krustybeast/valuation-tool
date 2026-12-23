@@ -316,8 +316,8 @@ def sidebar(company: CompanyData) -> tuple[RawInputs, st.delta_generator.DeltaGe
             help="One figure for both the WACC weights and the equity bridge",
         )
         shares = st.number_input(
-            "Diluted shares (millions)", value=float(b.diluted_shares), step=10.0, format="%.0f",
-            key="shares",
+            f"{company.shares_label} (millions)", value=float(b.diluted_shares), step=10.0, format="%.0f",
+            key="shares", help=company.shares_note,
         )
         price = st.number_input(
             "Current share price ($)", value=float(b.current_price), step=1.0, format="%.2f", key="price"
@@ -695,7 +695,7 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
             ("(+) Cash & equivalents", _money(b.cash)),
             ("(−) Total debt", f"({b.debt:,.0f})"),
             ("Equity value", _money(d.equity_value)),
-            ("÷ Diluted shares (m)", f"{b.diluted_shares:,.0f}"),
+            (f"÷ {company.shares_label} (m)", f"{b.diluted_shares:,.0f}"),
             ("Implied share price ($)", f"{d.implied_price:,.2f}"),
         ]
         totals = {"Enterprise value", "Equity value", "Implied share price ($)"}
@@ -753,7 +753,7 @@ def render_bridge(company: CompanyData, inputs: ModelInputs, result: ModelResult
             yaxis={"tickformat": ",.0f", "rangemode": "tozero"},
         )
         st.plotly_chart(fig, width="stretch")
-        st.caption("Equity = EV + cash − debt. Implied price = equity ÷ diluted shares.")
+        st.caption(f"Equity = EV + cash − debt. Implied price = equity ÷ {company.shares_label.lower()}.")
 
 
 # --- Sensitivity grid ----------------------------------------------------------------

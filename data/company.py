@@ -32,6 +32,10 @@ class CompanyData:
     raw_beta: float | None = None  # Yahoo's raw beta, shown beside the (adjusted) default
     # "SG&A & other" when the historical SG&A plug includes other operating lines.
     sga_label: str = "SG&A"
+    # Label for the bridge's share count. The engine field is diluted_shares either way;
+    # the Apple example overrides this because the template's 14,681m count is basic.
+    shares_label: str = "Diluted shares"
+    shares_note: str | None = None  # optional help text shown on the shares input
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "historical_years", tuple(self.historical_years))
