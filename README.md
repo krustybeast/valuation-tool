@@ -84,7 +84,7 @@ Units are $M for financials, millions for share counts and dollars per share.
 
 ## Credits
 
-The DCF structure and the Apple example follow a published Apple DCF modeling template ("(Main) DCF Modeling — Apple example"), used as a reference. The engine reimplements its logic and corrects the errors listed above.
+The DCF structure and the Apple example follow an Apple DCF modeling template ("(Main) DCF Modeling — Apple example") from a workshop I attended, used as a reference. The engine reimplements its logic and corrects the errors listed above.
 
 ## Possible extensions
 
