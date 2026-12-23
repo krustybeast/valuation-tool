@@ -229,7 +229,13 @@ WC_NOT_REPORTED_LABEL = "Working capital (not reported)"
 # some companies (Coca-Cola reports both), so they are separate components.
 # Long-term *investments* (mostly equity stakes, e.g. Microsoft's) are not counted.
 CASH_COMPONENTS = {
-    "Cash & equivalents": ("CashAndCashEquivalentsAtCarryingValue", "Cash"),
+    # Last resort: the cash flow statement's total, which adds restricted cash (usually
+    # small). P&G, Chevron and Starbucks tag only this on recent balance sheets; without it
+    # their latest cash date, and so the whole balance sheet, was years old (P&G: 2019).
+    "Cash & equivalents": (
+        "CashAndCashEquivalentsAtCarryingValue", "Cash",
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+    ),
     "Current marketable securities": (
         "MarketableSecuritiesCurrent",
         "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
@@ -269,7 +275,8 @@ DEBT_COMPONENTS = {
     "Short-term borrowings": ("ShortTermBorrowings", "OtherShortTermBorrowings"),
 }
 # Used only when the current/non-current split isn't reported on the balance sheet date.
-LONG_TERM_DEBT_TOTAL_TAGS = ("LongTermDebt",)
+# Chevron tags only the second, which includes finance leases (debt-like, as above).
+LONG_TERM_DEBT_TOTAL_TAGS = ("LongTermDebt", "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities")
 LONG_TERM_DEBT_TOTAL_LABEL = "Long-term debt (current + non-current)"
 LONG_TERM_DEBT_SPLIT = ("Long-term debt, current", "Long-term debt, non-current")
 # A balance-sheet total that INCLUDES commercial paper and other short-term borrowings
@@ -278,12 +285,24 @@ LONG_TERM_DEBT_SPLIT = ("Long-term debt, current", "Long-term debt, non-current"
 SHORT_TERM_DEBT_TOTAL_TAGS = ("NotesAndLoansPayable",)
 SHORT_TERM_DEBT_TOTAL_LABEL = "Loans & notes payable (incl. commercial paper)"
 SHORT_TERM_DEBT_PARTS = ("Commercial paper", "Short-term borrowings")
+# "Debt due within one year" in one figure (P&G: 17,028 at 30 Sep 2026) = current
+# long-term debt + commercial paper + short-term borrowings. Used only when none of those
+# parts is reported on the date (and no total above replaced one of them).
+CURRENT_DEBT_TOTAL_TAGS = ("DebtCurrent",)
+CURRENT_DEBT_TOTAL_LABEL = "Debt due within one year (incl. commercial paper)"
+CURRENT_DEBT_PARTS = ("Long-term debt, current", "Commercial paper", "Short-term borrowings")
 # Not part of EV (matching the DCF bridge): read only so the comps can warn when a peer's
 # minority interest is large enough to distort its EV multiples.
 MINORITY_INTEREST_TAGS = ("MinorityInterest",)
 MINORITY_INTEREST_LABEL = "Minority interest"
 
 COVER_SHARES_TAG = "EntityCommonStockSharesOutstanding"  # dei: cover page, latest count
+# Cover count vs the last fiscal year's basic weighted average (both basic): a bigger gap
+# means a split, spin-off, large buyback or issuance, or a tagging error. Warned, not fixed.
+COVER_SHARES_MAX_GAP = 0.20
+# Annual history ending this long before the latest balance sheet means a newer 10-K's
+# revenue is under a tag that isn't read (a 10-Q is at most ~9 months after a FY end).
+HISTORY_MAX_LAG_DAYS = 400
 BASIC_WEIGHTED_SHARES_TAGS = ("WeightedAverageNumberOfSharesOutstandingBasic",)
 DILUTED_WEIGHTED_SHARES_TAGS = ("WeightedAverageNumberOfDilutedSharesOutstanding",)
 
@@ -966,6 +985,10 @@ def balance_sheet(us_gaap: Mapping, on_or_before: date | None = None) -> Balance
     debt = use_total_if_parts_missing(
         debt, SHORT_TERM_DEBT_PARTS, SHORT_TERM_DEBT_TOTAL_LABEL, SHORT_TERM_DEBT_TOTAL_TAGS
     )
+    if all(label in debt for label in CURRENT_DEBT_PARTS):
+        debt = use_total_if_parts_missing(
+            debt, CURRENT_DEBT_PARTS, CURRENT_DEBT_TOTAL_LABEL, CURRENT_DEBT_TOTAL_TAGS
+        )
     minority = instant_facts(us_gaap, MINORITY_INTEREST_TAGS).get(as_of)
     sources[MINORITY_INTEREST_LABEL] = (
         _source([minority]) + "; not in EV" if minority else "not reported (0)"
@@ -995,15 +1018,32 @@ def shares_outstanding(
         warnings.append("Shares: basic or diluted weighted average missing; dilution set to 0.")
 
     cover = _latest_cover_shares(dei)
+    if cover is not None and cover[1] < fiscal_year_end:
+        # Stale: a company that stopped tagging a total (Nike's latest is July 2015, before
+        # its 2-for-1 split: 855m vs 1,481m now). Counts from before the last year end are
+        # never used.
+        stale = (f" (the latest, {cover[0]:,.1f}m on {cover[1]:%d %b %Y}, is older than the "
+                 f"FY{label or fiscal_year_end.year} year end)")
+        cover = None
+    else:
+        stale = " (common with several share classes)"
     if cover is None:
         warnings.append(
-            "Shares: no cover-page share count (common with several share classes); "
+            f"Shares: no current cover-page share count{stale}; "
             "using the diluted weighted average instead. Check it."
         )
         cover_m, cover_date = diluted_m, fiscal_year_end
         basic_m = diluted_m  # no dilution on top of a figure that already includes it
     else:
         cover_m, cover_date = cover
+        gap = cover_m / basic_m - 1 if basic_m else 0.0
+        if abs(gap) > COVER_SHARES_MAX_GAP:
+            warnings.append(
+                f"Shares: the cover-page count ({cover_m:,.1f}m on {cover_date:%d %b %Y}) is "
+                f"{gap:+.0%} vs the FY{label or fiscal_year_end.year} basic weighted average "
+                f"({basic_m:,.1f}m): a split, spin-off, large buyback or issuance, or a "
+                "tagging error. The cover count is used; check it."
+            )
     return (
         SharesOutstanding(
             cover_shares=cover_m, cover_date=cover_date,
@@ -1133,6 +1173,7 @@ def parse_edgar(
     interest, year_end_debt, debt_sources = cost_of_debt_inputs(
         us_gaap, history.fiscal_year_ends, labels=history.fiscal_years
     )
+    dates = _staleness_warnings(history, sheet)
     # LTM is for the comps only: if it can't be built, the DCF still loads.
     ltm_warnings: tuple[str, ...] = ()
     try:
@@ -1148,12 +1189,33 @@ def parse_edgar(
         history=history,
         balance_sheet=sheet,
         shares=shares,
-        warnings=history.warnings + sheet.warnings + tuple(share_warnings) + ltm_warnings,
+        warnings=history.warnings + sheet.warnings + dates + tuple(share_warnings) + ltm_warnings,
         interest_expense=interest,
         fiscal_year_end_debt=year_end_debt,
         cost_of_debt_sources=debt_sources,
         ltm=ltm,
     )
+
+
+def _staleness_warnings(history: AnnualHistory, sheet: BalanceSheet) -> tuple[str, ...]:
+    """Dates that don't line up: a balance sheet older than the last fiscal year end (cash
+    tagged differently in recent filings), or history that stops a year before the latest
+    balance sheet (revenue tagged differently in the latest 10-K)."""
+    last = history.fiscal_year_ends[-1]
+    warnings = []
+    if sheet.as_of < last:
+        warnings.append(
+            f"Balance sheet: the latest cash figure found is dated {sheet.as_of:%d %b %Y}, "
+            f"before the FY{history.fiscal_years[-1]} year end ({last:%d %b %Y}), so cash and "
+            "debt are stale. Enter current figures from the latest 10-K or 10-Q."
+        )
+    elif (sheet.as_of - last).days > HISTORY_MAX_LAG_DAYS:
+        warnings.append(
+            f"History: the last fiscal year found ends {last:%d %b %Y}, but the balance sheet "
+            f"is dated {sheet.as_of:%d %b %Y}: a newer 10-K's revenue may be tagged in a way "
+            "that isn't read, so the history may be a year or more out of date."
+        )
+    return tuple(warnings)
 
 
 def cost_of_debt_inputs(

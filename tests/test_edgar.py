@@ -5,7 +5,8 @@ MSFT and KO as downloaded on 2026-12-14, trimmed to the tags edgar.py reads, to 
 facts and to periods ending in 2019 or later. JNJ, NKE, MRK and NVDA were added on
 2026-12-23 the same way (filings up to that day), keeping XBRL's `fy`/`fp` fields for the
 year labels, each with its latest 10-K's income statement calculation linkbase
-(calculation_<TICKER>.xml, trimmed to the trees that add up to pre-tax income). Apple's fixture already contains its FY2026
+(calculation_<TICKER>.xml, trimmed to the trees that add up to pre-tax income). NKE keeps
+all its dei cover-page share counts, including those before 2019: its latest is from 2015. Apple's fixture already contains its FY2026
 10-K, so methodology.md's FY21–FY25 checks use `through=` / `on_or_before=` FY25's end.
 NetIncomeLoss and MinorityInterest (Phase 4, LTM) were added on 2026-12-19, trimmed the
 same way and limited to filings up to 2026-12-14, so they match the original snapshot.
@@ -545,7 +546,7 @@ def test_cover_shares_summed_across_classes_in_the_latest_filing():
 def test_no_cover_shares_falls_back_to_diluted_weighted_average():
     shares, warnings = edgar.shares_outstanding(_shares_tax(490, 495), {}, date(2025, 12, 31))
     assert shares.diluted_shares == 495  # no dilution added on top
-    assert any("no cover-page share count" in w for w in warnings)
+    assert any("no current cover-page share count" in w for w in warnings)
 
 
 def test_dilution_floored_at_zero():
@@ -1033,6 +1034,101 @@ def test_load_edgar_fetches_the_linkbase_only_when_operating_income_is_missing()
     data = edgar.load_edgar("MRK", client)
     assert data.history.operating_income[-1] == pytest.approx(21_218)
     assert len(session.calls) == 5  # KO (tagged) makes 3: see the end-to-end test above
+
+
+# --- Stale figures: cover-page shares, balance sheet date (2026-12-23) ----------------------
+def test_nike_stale_cover_count_is_ignored():
+    # Nike's latest cover count is 855.4m on 17 Jul 2015, before its 2015 2-for-1 split.
+    data = _parse("NKE")
+    shares = data.shares
+    assert shares.diluted_shares == pytest.approx(1_481.0)  # FY2026 diluted weighted average
+    assert shares.cover_date == date(2026, 5, 31)
+    warning = next(w for w in data.warnings if w.startswith("Shares"))
+    assert "855.4m on 17 Jul 2015" in warning and "FY2026 year end" in warning
+    assert "using the diluted weighted average" in warning
+
+
+def _cover(value, end, filed="2026-02-01"):
+    return {edgar.COVER_SHARES_TAG: {"units": {"shares": [_f(value, end, filed)]}}}
+
+
+def test_cover_count_older_than_the_year_end_is_not_used():
+    shares, warnings = edgar.shares_outstanding(
+        _shares_tax(490, 495), _cover(450, "2025-12-30"), date(2025, 12, 31))
+    assert shares.diluted_shares == 495
+    assert any("no current cover-page share count (the latest, 450.0m on 30 Dec 2025" in w
+               for w in warnings)
+    shares, warnings = edgar.shares_outstanding(  # on the year end itself: current
+        _shares_tax(490, 495), _cover(488, "2025-12-31"), date(2025, 12, 31))
+    assert shares.diluted_shares == 488 + 5 and warnings == []
+
+
+@pytest.mark.parametrize("cover, warned", [(589, True), (391, True), (587, False), (393, False)])
+def test_cover_count_far_from_the_weighted_average_is_warned(cover, warned):
+    # 20% either side of the 490m basic weighted average (both are basic counts).
+    _, warnings = edgar.shares_outstanding(
+        _shares_tax(490, 495), _cover(cover, "2026-01-25"), date(2025, 12, 31))
+    assert any("basic weighted average (490.0m)" in w for w in warnings) == warned
+
+
+def test_cash_including_restricted_cash_keeps_the_balance_sheet_current():
+    # P&G tagged CashAndCashEquivalentsAtCarryingValue until 2019, then only the total
+    # with restricted cash: the balance sheet date was stuck in 2019.
+    tax = _tax(
+        CashAndCashEquivalentsAtCarryingValue=[_f(9_304, "2019-09-30", "2019-10-25", form="10-Q")],
+        CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents=[
+            _f(15_365, "2026-09-30", "2026-10-24", form="10-Q")],
+        LongTermDebtNoncurrent=[_f(21_897, "2026-09-30", "2026-10-24", form="10-Q")],
+        DebtCurrent=[_f(17_028, "2026-09-30", "2026-10-24", form="10-Q")],
+    )
+    sheet = edgar.balance_sheet(tax)
+    assert sheet.as_of == date(2026, 9, 30)
+    assert sheet.cash == 15_365
+    assert "Restricted" in sheet.sources["Cash & equivalents"]
+    assert {k: v for k, v in sheet.debt_components.items() if v} == {
+        edgar.CURRENT_DEBT_TOTAL_LABEL: 17_028, "Long-term debt, non-current": 21_897}
+
+
+def test_debt_due_within_one_year_only_when_its_parts_are_missing():
+    sheet = edgar.balance_sheet(_sheet(DebtCurrent=17, CommercialPaper=5, LongTermDebtNoncurrent=50))
+    assert sheet.debt == 55 and edgar.CURRENT_DEBT_TOTAL_LABEL not in sheet.debt_components
+    # Not on top of a long-term total that already includes the current portion.
+    sheet = edgar.balance_sheet(_sheet(DebtCurrent=17, LongTermDebt=60))
+    assert sheet.debt == 60
+
+
+def test_long_term_debt_including_current_maturities():
+    # Chevron tags only this total (with finance leases) plus short-term borrowings.
+    sheet = edgar.balance_sheet(_sheet(
+        LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities=32_803,
+        ShortTermBorrowings=731))
+    assert {k: v for k, v in sheet.debt_components.items() if v} == {
+        edgar.LONG_TERM_DEBT_TOTAL_LABEL: 32_803, "Short-term borrowings": 731}
+
+
+def _dated_history(last_end: date) -> edgar.AnnualHistory:
+    ends = (date(last_end.year - 1, last_end.month, last_end.day), last_end)
+    return edgar.AnnualHistory(
+        fiscal_year_ends=ends, fiscal_years=(ends[0].year, ends[1].year),
+        revenue=(1, 1), cogs=(0, 0), rd=(0, 0), sga=(0, 0), sga_includes_other=False,
+        operating_income=(1, 1), taxes=(0, 0), da=(0, 0), sbc=(0, 0), capex=(0, 0),
+        working_capital_components={}, sources={}, warnings=())
+
+
+def _dated_sheet(as_of: date) -> edgar.BalanceSheet:
+    return edgar.BalanceSheet(as_of=as_of, cash_components={}, debt_components={}, sources={})
+
+
+def test_balance_sheet_before_the_last_year_end_is_warned():
+    warnings = edgar._staleness_warnings(_dated_history(date(2026, 6, 30)), _dated_sheet(date(2019, 9, 30)))
+    assert len(warnings) == 1 and "30 Sep 2019, before the FY2026 year end" in warnings[0]
+
+
+def test_history_far_behind_the_balance_sheet_is_warned():
+    history = _dated_history(date(2024, 12, 31))
+    assert edgar._staleness_warnings(history, _dated_sheet(date(2025, 9, 30))) == ()
+    warnings = edgar._staleness_warnings(history, _dated_sheet(date(2026, 3, 31)))
+    assert len(warnings) == 1 and warnings[0].startswith("History: the last fiscal year")
 
 
 # --- Live (opt-in: pytest --live; needs SEC_USER_AGENT in .env) -------------------------------
