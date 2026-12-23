@@ -32,7 +32,7 @@ import os
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from functools import lru_cache
 from pathlib import Path
 
@@ -109,6 +109,15 @@ CAPEX_TAGS = ("PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsToAcquirePr
 # For the cost-of-debt default (interest ÷ average debt). Apple stopped tagging interest
 # after FY23, so it can be missing; the default then falls back to Rf + a spread.
 INTEREST_EXPENSE_TAGS = ("InterestExpenseNonoperating", "InterestExpense", "InterestExpenseDebt")
+# For P/E (comps): net income attributable to the parent. us-gaap's NetIncomeLoss is
+# defined as exactly that (ProfitLoss would include minority holders' share).
+NET_INCOME_TAGS = ("NetIncomeLoss",)
+
+# --- LTM (comps, methodology.md "Trading comps") ----------------------------------------
+QUARTERLY_FORMS = frozenset({"10-Q", "10-Q/A"})
+# A year-to-date period starts the day after the last fiscal year end. A few days' slack
+# allows for 52/53-week calendars whose quarters don't start exactly on that day.
+YTD_START_TOLERANCE_DAYS = 3
 
 
 @dataclass(frozen=True)
@@ -201,6 +210,10 @@ LONG_TERM_DEBT_SPLIT = ("Long-term debt, current", "Long-term debt, non-current"
 SHORT_TERM_DEBT_TOTAL_TAGS = ("NotesAndLoansPayable",)
 SHORT_TERM_DEBT_TOTAL_LABEL = "Loans & notes payable (incl. commercial paper)"
 SHORT_TERM_DEBT_PARTS = ("Commercial paper", "Short-term borrowings")
+# Not part of EV (matching the DCF bridge): read only so the comps can warn when a peer's
+# minority interest is large enough to distort its EV multiples.
+MINORITY_INTEREST_TAGS = ("MinorityInterest",)
+MINORITY_INTEREST_LABEL = "Minority interest"
 
 COVER_SHARES_TAG = "EntityCommonStockSharesOutstanding"  # dei: cover page, latest count
 BASIC_WEIGHTED_SHARES_TAGS = ("WeightedAverageNumberOfSharesOutstandingBasic",)
@@ -263,6 +276,8 @@ class BalanceSheet:
     cash_components: dict[str, float]  # $M; 0 where not reported
     debt_components: dict[str, float]  # $M; 0 where not reported
     sources: dict[str, str]
+    # Same date; NOT in cash or debt (EV excludes it, as the DCF bridge does). Comps only.
+    minority_interest: float = 0.0
 
     @property
     def cash(self) -> float:
@@ -293,6 +308,29 @@ class SharesOutstanding:
 
 
 @dataclass(frozen=True)
+class LtmFigures:
+    """Last twelve months, $M (comps). D&A is a positive amount.
+
+    Latest filing a 10-K: the fiscal year. A 10-Q: last FY + current year-to-date −
+    prior year-to-date, both year-to-date figures from that same 10-Q.
+    """
+
+    period_end: date
+    basis: str  # e.g. "FY2026 + 3 months to 2026-09-30 − 3 months to 2025-09-30 (10-Q)"
+    revenue: float
+    operating_income: float
+    da: float
+    net_income: float  # attributable to the parent
+    sources: dict[str, str]  # line → the arithmetic and the tags used
+    warnings: tuple[str, ...]
+
+    @property
+    def ebitda(self) -> float:
+        """Operating income + D&A, as in the DCF's implied exit multiple (§12)."""
+        return self.operating_income + self.da
+
+
+@dataclass(frozen=True)
 class EdgarData:
     ticker: str
     cik: int
@@ -309,6 +347,9 @@ class EdgarData:
     interest_expense: float | None = None
     fiscal_year_end_debt: tuple[float, ...] = ()
     cost_of_debt_sources: dict[str, str] = field(default_factory=dict)
+    # Comps only. None if no LTM can be built (e.g. a recent IPO with no prior-year
+    # comparatives); the reason is in `warnings`, and the DCF is unaffected.
+    ltm: LtmFigures | None = None
 
     @property
     def average_debt(self) -> float | None:
@@ -640,7 +681,14 @@ def balance_sheet(us_gaap: Mapping, on_or_before: date | None = None) -> Balance
     debt = use_total_if_parts_missing(
         debt, SHORT_TERM_DEBT_PARTS, SHORT_TERM_DEBT_TOTAL_LABEL, SHORT_TERM_DEBT_TOTAL_TAGS
     )
-    return BalanceSheet(as_of=as_of, cash_components=cash, debt_components=debt, sources=sources)
+    minority = instant_facts(us_gaap, MINORITY_INTEREST_TAGS).get(as_of)
+    sources[MINORITY_INTEREST_LABEL] = (
+        _source([minority]) + "; not in EV" if minority else "not reported (0)"
+    )
+    return BalanceSheet(
+        as_of=as_of, cash_components=cash, debt_components=debt, sources=sources,
+        minority_interest=minority.value if minority else 0.0,
+    )
 
 
 def shares_outstanding(
@@ -717,6 +765,12 @@ def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mappi
     sheet = balance_sheet(us_gaap)
     shares, share_warnings = shares_outstanding(us_gaap, dei, history.fiscal_year_ends[-1])
     interest, year_end_debt, debt_sources = cost_of_debt_inputs(us_gaap, history.fiscal_year_ends)
+    # LTM is for the comps only: if it can't be built, the DCF still loads.
+    ltm_warnings: tuple[str, ...] = ()
+    try:
+        ltm = ltm_figures(us_gaap)
+    except EdgarError as err:
+        ltm, ltm_warnings = None, (f"LTM (comps): can't be built: {err}.",)
     return EdgarData(
         ticker=ticker,
         cik=cik,
@@ -726,10 +780,11 @@ def parse_edgar(ticker: str, cik: int, submissions: Mapping, companyfacts: Mappi
         history=history,
         balance_sheet=sheet,
         shares=shares,
-        warnings=history.warnings + tuple(share_warnings),
+        warnings=history.warnings + tuple(share_warnings) + ltm_warnings,
         interest_expense=interest,
         fiscal_year_end_debt=year_end_debt,
         cost_of_debt_sources=debt_sources,
+        ltm=ltm,
     )
 
 
@@ -760,6 +815,171 @@ def cost_of_debt_inputs(
         if debts else "not available"
     )
     return (abs(fact.value) if fact else None), tuple(debts), sources
+
+
+@dataclass(frozen=True)
+class _QuarterlyFiling:
+    """The 10-Q an LTM is built from, and the fiscal years its YTD periods start after."""
+
+    accn: str
+    form: str
+    end: date
+    last_fy_end: date  # current YTD starts the day after this
+    prior_fy_end: date  # prior-year YTD (the comparative) starts the day after this
+
+
+def _latest_quarterly_filing(
+    us_gaap: Mapping, fy_ends: Sequence[date], through: date | None
+) -> _QuarterlyFiling | None:
+    """The latest 10-Q with a period ending after the last fiscal year end (None if the
+    latest filing is the 10-K). Found from revenue, which every 10-Q reports."""
+    last_fy_end = fy_ends[-1]
+    candidates = [
+        f for tag in REVENUE_TAGS for f in _raw_facts(us_gaap, tag, USD)
+        if f.get("form") in QUARTERLY_FORMS and "start" in f
+        and date.fromisoformat(f["end"]) > last_fy_end
+        and (through is None or date.fromisoformat(f["end"]) <= through)
+    ]
+    if not candidates:
+        return None
+    latest = max(candidates, key=lambda f: (f["end"], f["filed"]))  # an amendment wins
+    if len(fy_ends) < 2:
+        raise EdgarError(
+            "no prior fiscal year to match the 10-Q's prior-year comparatives (a recent "
+            "IPO or spin-off?)"
+        )
+    return _QuarterlyFiling(
+        accn=str(latest.get("accn", "")), form=latest["form"],
+        end=date.fromisoformat(latest["end"]),
+        last_fy_end=last_fy_end, prior_fy_end=fy_ends[-2],
+    )
+
+
+def _ytd_fact(
+    us_gaap: Mapping, tag: str, filing: _QuarterlyFiling, prior_year: bool
+) -> Fact | None:
+    """A year-to-date fact from `filing`: the current YTD (ending on the 10-Q's date) or the
+    prior-year comparative (the latest period in the 10-Q starting after the prior FY end).
+
+    Matched on the START date, the day after a fiscal year end, which also tells a YTD
+    figure apart from the 3-month figure beside it. Not on length: Coca-Cola's 9-month
+    YTDs are 274 and 268 days, because its quarters end on Fridays.
+    """
+    fy_end = filing.prior_fy_end if prior_year else filing.last_fy_end
+    expected_start = fy_end + timedelta(days=1)
+    matches = [
+        f for f in _raw_facts(us_gaap, tag, USD)
+        if str(f.get("accn", "")) == filing.accn and "start" in f
+        and abs((date.fromisoformat(f["start"]) - expected_start).days) <= YTD_START_TOLERANCE_DAYS
+        and (date.fromisoformat(f["end"]) <= filing.last_fy_end if prior_year
+             else date.fromisoformat(f["end"]) == filing.end)
+    ]
+    if not matches:
+        return None
+    return _fact(max(matches, key=lambda f: f["end"]), tag)
+
+
+def _ytd_pair(
+    us_gaap: Mapping, tags: Sequence[str], filing: _QuarterlyFiling
+) -> tuple[float, float, list[Fact]] | None:
+    """(current YTD, prior YTD, facts) summed over `tags`; None unless every tag has both."""
+    current = [_ytd_fact(us_gaap, tag, filing, prior_year=False) for tag in tags]
+    prior = [_ytd_fact(us_gaap, tag, filing, prior_year=True) for tag in tags]
+    if any(f is None for f in current + prior):
+        return None
+    return sum(f.value for f in current), sum(f.value for f in prior), current + prior
+
+
+def ltm_figures(us_gaap: Mapping, through: date | None = None) -> LtmFigures:
+    """LTM revenue, operating income, D&A and net income (methodology.md "Trading comps").
+
+    Latest filing a 10-K → that fiscal year. A 10-Q → last FY + current YTD − prior YTD,
+    both YTD figures from that one 10-Q (it restates the comparative on its own basis,
+    the reason working capital also takes each year from one filing). `through` limits
+    the latest period end, for testing as of an earlier filing.
+
+    Each line's YTD tries the fiscal year's own tag first, then the line's other tags.
+    D&A uses exactly the fiscal year's definition (the cash-flow tag, or depreciation +
+    amortisation from the notes); if the 10-Q lacks it, LTM D&A = last FY D&A, with a
+    warning. Raises EdgarError if revenue, operating income or net income can't be built.
+    """
+    revenue_facts = annual_facts(us_gaap, REVENUE_TAGS)
+    fy_ends = fiscal_year_ends(revenue_facts, 2, through)
+    if not fy_ends:
+        raise EdgarError("no annual (10-K) revenue to build an LTM from")
+    last_fy = fy_ends[-1]
+    filing = _latest_quarterly_filing(us_gaap, fy_ends, through)
+    sources: dict[str, str] = {}
+    warnings: list[str] = []
+    prior_ytd_end: dict[str, date] = {}  # line → where its prior-year YTD ends
+
+    def fy_only(label: str, fy: Fact) -> float:
+        sources[label] = f"FY{last_fy.year} {fy.value:,.0f}; {_source([fy])}"
+        return fy.value
+
+    def build(label: str, fy: Fact, candidates: Sequence[Sequence[str]]) -> float | None:
+        """FY + current YTD − prior YTD with the first tag set the 10-Q has for both."""
+        if filing is None:
+            return fy_only(label, fy)
+        for tags in dict.fromkeys(tuple(t) for t in candidates):
+            pair = _ytd_pair(us_gaap, tags, filing)
+            if pair:
+                current, prior, facts = pair
+                value = fy.value + current - prior
+                prior_ytd_end[label] = facts[-1].end
+                sources[label] = (
+                    f"FY{last_fy.year} {fy.value:,.0f} + YTD {current:,.0f} − prior YTD "
+                    f"{prior:,.0f} = {value:,.0f}; {_source([fy, *facts])}"
+                )
+                return value
+        return None
+
+    def required(label: str, tags: Sequence[str], fy_facts: Mapping[date, Fact] | None = None) -> float:
+        fy = (annual_facts(us_gaap, tags) if fy_facts is None else fy_facts).get(last_fy)
+        if fy is None:
+            raise EdgarError(f"no {label} reported for FY{last_fy.year}")
+        value = build(label, fy, [(fy.tag,), *((t,) for t in tags)])
+        if value is None:
+            raise EdgarError(
+                f"the {filing.form} for the period to {filing.end} has no year-to-date "
+                f"{label} with a prior-year comparative"
+            )
+        return value
+
+    revenue = required("Revenue", REVENUE_TAGS, revenue_facts)
+    operating_income = required("Operating income", OPERATING_INCOME_TAGS)
+    net_income = required("Net income", NET_INCOME_TAGS)
+
+    da_fy = _da_facts(us_gaap, [last_fy])[0].get(last_fy)
+    if da_fy is None:
+        da = 0.0
+        sources["D&A"] = f"not reported for FY{last_fy.year} (0)"
+        warnings.append(f"LTM D&A: not reported for FY{last_fy.year}; set to 0, so EBITDA = EBIT.")
+    else:
+        da = build("D&A", da_fy, [da_fy.tag.split("+")])  # the FY's own definition only
+        if da is None:
+            da = fy_only("D&A", da_fy)
+            sources["D&A"] += "; last FY used (no year-to-date D&A in the 10-Q)"
+            warnings.append(
+                f"LTM D&A: the 10-Q to {filing.end} doesn't report year-to-date D&A on the "
+                f"same basis as FY{last_fy.year}; used FY{last_fy.year} D&A, so LTM EBITDA = "
+                "LTM EBIT + last FY D&A."
+            )
+        da = abs(da)  # a positive amount, as in the annual history
+
+    if filing is None:
+        period_end, basis = last_fy, f"FY{last_fy.year} (10-K)"
+    else:
+        period_end = filing.end
+        basis = (
+            f"FY{last_fy.year} + YTD to {filing.end} − YTD to "
+            f"{prior_ytd_end['Revenue']} ({filing.form})"
+        )
+    return LtmFigures(
+        period_end=period_end, basis=basis, revenue=revenue,
+        operating_income=operating_income, da=da, net_income=net_income,
+        sources=sources, warnings=tuple(warnings),
+    )
 
 
 def normalize_ticker(ticker: str) -> str:

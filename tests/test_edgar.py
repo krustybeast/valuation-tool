@@ -4,6 +4,8 @@ No network. tests/fixtures/edgar/ holds SEC companyfacts and submissions JSON fo
 MSFT and KO as downloaded on 2026-12-14, trimmed to the tags edgar.py reads, to 10-K/10-Q
 facts and to periods ending in 2019 or later. Apple's fixture already contains its FY2026
 10-K, so methodology.md's FY21–FY25 checks use `through=` / `on_or_before=` FY25's end.
+NetIncomeLoss and MinorityInterest (Phase 4, LTM) were added on 2026-12-19, trimmed the
+same way and limited to filings up to 2026-12-14, so they match the original snapshot.
 """
 
 import json
@@ -223,6 +225,130 @@ def test_ko_latest_short_term_debt_from_total_when_parts_missing(ko):
         edgar.SHORT_TERM_DEBT_TOTAL_LABEL: 73,
     }
     assert "Commercial paper" not in sheet.sources
+
+
+# --- LTM (comps) on recorded data: hand-calculated from the filings' figures, $M --------------
+def test_apple_ltm_latest_filing_is_the_10k():
+    ltm = edgar.ltm_figures(_us_gaap("AAPL"))  # FY26 10-K filed after the Q3 10-Q
+    assert ltm.period_end == date(2026, 9, 26)
+    assert ltm.basis == "FY2026 (10-K)"
+    assert (ltm.revenue, ltm.operating_income, ltm.da, ltm.net_income) == (
+        478_834, 158_063, 13_423, 132_175)
+    assert ltm.ebitda == 158_063 + 13_423
+    assert ltm.warnings == ()
+
+
+def test_apple_ltm_from_the_q3_10q_uses_ytd_not_the_3_month_figures():
+    # The Q3 FY26 10-Q also reports 3-month figures (revenue 109,417 / 94,036): not used.
+    ltm = edgar.ltm_figures(_us_gaap("AAPL"), through=date(2026, 6, 27))
+    assert ltm.period_end == date(2026, 6, 27)
+    assert ltm.basis == "FY2025 + YTD to 2026-06-27 − YTD to 2025-06-28 (10-Q)"
+    assert ltm.revenue == 416_161 + 364_357 - 313_695  # 466,823
+    assert ltm.operating_income == 133_050 + 122_432 - 100_623  # 154,859
+    assert ltm.da == 11_698 + 9_973 - 8_571  # 13,100
+    assert ltm.net_income == 112_010 + 101_464 - 84_544  # 128,930
+    assert "FY2025 416,161 + YTD 364,357 − prior YTD 313,695" in ltm.sources["Revenue"]
+
+
+def test_msft_ltm_q1_with_da_from_the_notes(msft):
+    ltm = msft.ltm
+    assert ltm.period_end == date(2026, 9, 30)
+    assert ltm.revenue == 331_839 + 92_279 - 77_673  # 346,445
+    assert ltm.operating_income == 155_237 + 45_915 - 37_961  # 163,191
+    assert ltm.net_income == 133_749 + 36_629 - 27_747  # 142,631
+    # Same D&A definition as the annual history: depreciation + amortisation, notes.
+    assert ltm.da == (34_300 + 4_700) + (11_100 + 1_000) - (7_100 + 1_500)  # 42,500
+    assert ltm.warnings == ()
+
+
+def test_ko_ltm_ytd_matched_by_start_date_not_length(ko):
+    # KO's quarters end on Fridays: the YTDs are 274 days (to 2 Oct 2026) and 268 (to 26 Sep 2025).
+    ltm = ko.ltm
+    assert ltm.basis == "FY2025 + YTD to 2026-10-02 − YTD to 2025-09-26 (10-Q)"
+    assert ltm.revenue == 47_941 + 39_232 - 36_119  # 51,054
+    assert ltm.operating_income == 13_762 + 13_496 - 11_921  # 15,337
+    assert ltm.da == 1_050 + 783 - 814  # 1,019
+    assert ltm.ebitda == 15_337 + 1_019
+    assert ltm.net_income == 13_107 + 12_358 - 10_836  # 14,629
+
+
+def test_minority_interest_read_but_not_in_cash_or_debt(ko, msft):
+    sheet = ko.balance_sheet
+    assert sheet.minority_interest == 2_161  # 10-Q at 2 Oct 2026
+    assert sheet.debt == 4_923 + 36_623 + 73  # unchanged: EV excludes minority interest
+    assert "not in EV" in sheet.sources[edgar.MINORITY_INTEREST_LABEL]
+    assert msft.balance_sheet.minority_interest == 0.0
+
+
+# --- LTM rules on synthetic data (calendar FY; 10-Q accession numbers stand for one filing) ----
+def _q(val, start, end, filed="2024-05-01", accn="q1-2024"):
+    return _f(val, end, filed, start=start, form="10-Q", accn=accn)
+
+
+def _ltm_tax(**extra) -> dict:
+    """FY2022–23 10-Ks plus a Q1 2024 10-Q: YTD 2024 and the Q1 2023 comparative."""
+    tags = {
+        "Revenues": [_year(2022, 90, "2023-02-01"), _year(2023, 100, "2024-02-01"),
+                     _q(30, "2024-01-01", "2024-03-31"), _q(25, "2023-01-01", "2023-03-31")],
+        "OperatingIncomeLoss": [_year(2023, 20, "2024-02-01"),
+                                _q(8, "2024-01-01", "2024-03-31"), _q(5, "2023-01-01", "2023-03-31")],
+        "NetIncomeLoss": [_year(2023, 15, "2024-02-01"),
+                          _q(6, "2024-01-01", "2024-03-31"), _q(4, "2023-01-01", "2023-03-31")],
+        "DepreciationDepletionAndAmortization": [
+            _year(2023, 10, "2024-02-01"),
+            _q(3, "2024-01-01", "2024-03-31"), _q(2, "2023-01-01", "2023-03-31")],
+    }
+    tags.update(extra)
+    return _tax(**tags)
+
+
+def test_ltm_fy_plus_ytd_minus_prior_ytd():
+    ltm = edgar.ltm_figures(_ltm_tax())
+    assert (ltm.revenue, ltm.operating_income, ltm.net_income, ltm.da) == (105, 23, 17, 11)
+    assert ltm.period_end == date(2024, 3, 31)
+
+
+def test_ltm_comparative_comes_from_the_same_10q():
+    # The Q1 2023 10-Q's own figure (24) differs from the comparative restated in the Q1 2024
+    # 10-Q (25): the LTM must use the restated one, from the same filing as the current YTD.
+    tax = _ltm_tax()
+    tax["Revenues"]["units"]["USD"].append(
+        _q(24, "2023-01-01", "2023-03-31", filed="2023-05-01", accn="q1-2023"))
+    assert edgar.ltm_figures(tax).revenue == 100 + 30 - 25
+
+
+def test_ltm_missing_quarterly_da_uses_last_fy_da_with_a_warning():
+    ltm = edgar.ltm_figures(_ltm_tax(DepreciationDepletionAndAmortization=[
+        _year(2023, 10, "2024-02-01")]))
+    assert ltm.da == 10
+    assert ltm.ebitda == 23 + 10  # LTM EBIT + last FY D&A
+    assert any("LTM D&A" in w for w in ltm.warnings)
+
+
+def test_ltm_without_a_prior_year_comparative_is_an_error():
+    with pytest.raises(EdgarError, match="no year-to-date Net income"):
+        edgar.ltm_figures(_ltm_tax(NetIncomeLoss=[
+            _year(2023, 15, "2024-02-01"), _q(6, "2024-01-01", "2024-03-31")]))
+
+
+def test_ltm_10q_after_a_single_fiscal_year_is_an_error():
+    tax = _ltm_tax()
+    tax["Revenues"]["units"]["USD"].pop(0)  # only FY2023 on record
+    with pytest.raises(EdgarError, match="recent IPO"):
+        edgar.ltm_figures(tax)
+
+
+def test_no_ltm_leaves_the_dcf_data_intact():
+    tax = _minimal_income()  # 10-Ks with no net income: no LTM
+    tax.update(_tax(CashAndCashEquivalentsAtCarryingValue=[_f(10, "2023-12-31", "2024-02-01")],
+                    WeightedAverageNumberOfDilutedSharesOutstanding=[]))
+    tax["WeightedAverageNumberOfDilutedSharesOutstanding"]["units"] = {
+        "shares": [_year(2023, 5, "2024-02-01")]}
+    facts = {"facts": {"us-gaap": tax, "dei": {}}}
+    data = edgar.parse_edgar("TEST", 1, {"sic": "3571"}, facts)
+    assert data.ltm is None
+    assert any(w.startswith("LTM (comps): can't be built: no Net income") for w in data.warnings)
+    assert data.history.revenue == (100, 101, 102)
 
 
 # --- Parsing rules on synthetic data ----------------------------------------------------------

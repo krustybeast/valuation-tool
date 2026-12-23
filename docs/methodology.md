@@ -661,10 +661,27 @@ The template has no comps tab, so these rules are the engine's own (approved). C
 |---|---|---|
 | Market cap | Price × diluted shares (cover page + FY dilution, as in "Live data") | One share count across the DCF, EV and P/E |
 | EV | Market cap + debt − cash (the bridge's cash and debt) | The DCF bridge run backwards, so the target's implied price undoes exactly what built the peer's EV. A peer identical to the target values it at its own price (tested) |
-| LTM | Latest 10-K: the fiscal year. Latest 10-Q: last FY + current year-to-date − prior year-to-date, both year-to-date figures from the **same 10-Q** (step 2) | Standard LTM build. LTM also lines up peers whose fiscal years end in different months |
+| LTM | Latest 10-K: the fiscal year. Latest 10-Q: last FY + current year-to-date − prior year-to-date, both year-to-date figures from the **same 10-Q** (details below) | Standard LTM build. LTM also lines up peers whose fiscal years end in different months |
 | EV/Revenue | EV ÷ LTM revenue | |
 | EV/EBITDA | EV ÷ LTM EBITDA, EBITDA = operating income + D&A as reported | Same EBITDA as the DCF's implied exit multiple (§12) |
 | P/E | Market cap ÷ LTM net income attributable to the parent | Same as price ÷ EPS on one share count. Quarterly EPS doesn't add up exactly to a year, because the share count changes |
+
+### LTM build (`data/edgar.py`, `ltm_figures`)
+- **Which filing:** the latest 10-Q whose period ends after the last fiscal year end in the 10-Ks; if there is none, the latest filing is the 10-K and LTM = that fiscal year. The FY figure uses the annual rules in "Live data" (latest-filed value).
+- **Year-to-date periods are matched by start date**, the day after the fiscal year end (±3 days for 52/53-week calendars), not by length. This separates them from the 3-month figures in the same 10-Q, and copes with quarters that end on a weekday: Coca-Cola's year-to-date periods are 274 days (to 2 Oct 2026) and 268 days (to 26 Sep 2025).
+- **Both year-to-date figures come from the one 10-Q.** Its prior-year comparative is restated on the current basis, as with working capital in "Live data".
+- **Lines:** revenue, operating income and **net income (`NetIncomeLoss`, which is attributable to the parent by definition)**. Each line tries the fiscal year's own tag first, then the line's other tags. The current and prior year-to-date figures must use the same tag.
+- **D&A uses the fiscal year's own definition only:** the cash-flow D&A tag, or depreciation + amortisation from the notes when that's what the annual history used (Microsoft). If the 10-Q doesn't report it, LTM D&A = last FY D&A, with a warning (so LTM EBITDA = LTM EBIT + last FY D&A).
+- **No LTM** (no net income tag, no prior-year comparative, or only one fiscal year on record, e.g. a recent IPO): the reason is a warning and the DCF still loads; that company can't be a comp.
+- **Minority interest** (`MinorityInterest`) is read on the balance sheet date for the warning in "Data that can't be pulled reliably". It is not added to EV.
+- **Check values** ($M, `tests/test_edgar.py`):
+
+| Company | Basis | Revenue | EBIT | D&A | EBITDA | Net income |
+|---|---|---|---|---|---|---|
+| Apple | FY2026 (10-K) | 478,834 | 158,063 | 13,423 | 171,486 | 132,175 |
+| Apple, as of Q3 FY26 10-Q | FY25 + YTD to 27 Jun 2026 − YTD to 28 Jun 2025 | 466,823 | 154,859 | 13,100 | 167,959 | 128,930 |
+| Microsoft | FY26 + YTD to 30 Sep 2026 − YTD to 30 Sep 2025 | 346,445 | 163,191 | 42,500 | 205,691 | 142,631 |
+| Coca-Cola | FY25 + YTD to 2 Oct 2026 − YTD to 26 Sep 2025 | 51,054 | 15,337 | 1,019 | 16,356 | 14,629 |
 
 ### NM ("not meaningful")
 A multiple is NM, and is shown but **left out of the statistics**, if:
